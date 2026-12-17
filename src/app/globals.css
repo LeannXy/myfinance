@@ -1,8 +1,11 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --background: #fcf8f5;
+  --foreground: #191a18;
+  --income: #0d6c44;
+  --expense: #ba3b2e;
 }
 
 @theme inline {
@@ -12,15 +15,69 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
+  min-height: 100%;
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+button,
+a,
+input,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #d7eadb;
+  color: #15241b;
+}
+
+.auth-input {
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  border: 1px solid #e1ded7;
+  border-radius: 0.75rem;
+  background: #fff;
+  padding: 0.7rem 0.875rem;
+  color: #191a18;
+  font: inherit;
+  font-size: 0.8125rem;
+  outline: none;
+  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.auth-input::placeholder {
+  color: #a0a198;
+}
+
+.auth-input:focus {
+  border-color: #0d6c44;
+  box-shadow: 0 0 0 3px rgb(13 108 68 / 10%);
+}
+
+.auth-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
