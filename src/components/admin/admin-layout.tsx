@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
+import { authClient } from "@/lib/auth-client";
 
 const navigation = [
   { id: "overview", href: "/admin", label: "System Overview", mobileLabel: "Overview", icon: "chart" as const },
@@ -21,6 +22,9 @@ export function AdminLayout({
   children: ReactNode;
 }) {
   const [selectedPage, setSelectedPage] = useState(activePage);
+  const { data: session } = authClient.useSession();
+  const adminName = session?.user.name || "Administrator";
+  const adminEmail = session?.user.email || "";
 
   return (
     <div className="min-h-screen bg-[#fcf8f8] text-[#1c1b1b]">
@@ -60,10 +64,9 @@ export function AdminLayout({
         </div>
 
         <div className="border-t border-[#2a2a2a] pt-5">
-          <p className="text-sm font-semibold">Raka Wijaya</p>
-          <p className="mt-1 font-mono text-xs tracking-wide text-[#c4c7c9]">ADMIN · TERISOLASI</p>
-          <p className="mt-4 text-xs leading-5 text-[#c4c7c9]">
-            Prototipe UI. Otorisasi server belum tersedia.
+          <p className="truncate text-sm font-semibold">{adminName}</p>
+          <p className="mt-1 truncate font-mono text-xs tracking-wide text-[#c4c7c9]">
+            {adminEmail}
           </p>
         </div>
       </aside>

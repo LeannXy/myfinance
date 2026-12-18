@@ -2,9 +2,12 @@ import "server-only";
 
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
-import { emailOTP } from "better-auth/plugins";
+import { emailOTP, twoFactor } from "better-auth/plugins";
 import { prisma } from "@/lib/db/prisma";
-import { sendOtpEmail } from "@/lib/auth/email";
+import {
+  sendChangeEmailConfirmation,
+  sendOtpEmail,
+} from "@/lib/auth/email";
 import { hashOtp } from "@/lib/auth/otp";
 
 const secret = process.env.BETTER_AUTH_SECRET;
@@ -40,9 +43,41 @@ export const auth = betterAuth({
         defaultValue: "USER",
         input: false,
       },
+      deletedAt: {
+        type: "date",
+        required: false,
+        input: false,
+        returned: false,
+      },
+    },
+    changeEmail: {
+      enabled: true,
+      sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+        await sendChangeEmailConfirmation(user.email, newEmail, url);
+      },
+    },
+  },
+  session: {
+    additionalFields: {
+      lastActiveAt: {
+        type: "date",
+        required: false,
+        input: false,
+      },
     },
   },
   databaseHooks: {
+    session: {
+      create: {
+        before: async (session) => {
+          const user = await prisma.user.findFirst({
+            where: { id: session.userId, deletedAt: null },
+            select: { id: true },
+          });
+          return Boolean(user);
+        },
+      },
+    },
     user: {
       create: {
         after: async (user) => {
@@ -64,6 +99,23 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    twoFactor({
+      issuer: "OTW",
+      otpOptions: {
+        period: 10,
+        digits: 6,
+        allowedAttempts: 5,
+        storeOTP: { hash: async (otp) => hashOtp(otp, secret) },
+        sendOTP: async ({ user, otp }) => {
+          await sendOtpEmail(user.email, otp, "sign-in");
+        },
+      },
+      accountLockout: {
+        enabled: true,
+        maxFailedAttempts: 5,
+        durationSeconds: 900,
+      },
+    }),
     emailOTP({
       otpLength: 6,
       expiresIn: 600,

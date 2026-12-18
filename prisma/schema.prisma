@@ -19,6 +19,11 @@ enum WorkspaceRole {
   VIEWER
 }
 
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
 model User {
   id                   String            @id
   name                 String
@@ -26,11 +31,16 @@ model User {
   emailVerified        Boolean           @default(false)
   image                String?
   role                 String            @default("USER")
+  deletedAt            DateTime?
+  twoFactorEnabled     Boolean           @default(false)
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   sessions             Session[]
   accounts             Account[]
   workspaceMemberships WorkspaceMember[]
+  preferences           UserPreference?
+  twoFactor             TwoFactor?
+  createdTransactions   FinanceTransaction[]
 }
 
 model Session {
@@ -42,6 +52,7 @@ model Session {
   ipAddress String?
   userAgent String?
   userId    String
+  lastActiveAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
@@ -77,13 +88,27 @@ model Verification {
   @@index([identifier])
 }
 
+model TwoFactor {
+  id                     String    @id
+  secret                 String
+  backupCodes            String
+  userId                 String    @unique
+  verified               Boolean   @default(true)
+  failedVerificationCount Int      @default(0)
+  lockedUntil            DateTime?
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 model Workspace {
   id        String            @id @default(uuid()) @db.Uuid
   name      String
   type      WorkspaceType     @default(PERSONAL)
   currency  String            @default("IDR")
   createdAt DateTime          @default(now())
+  deletedAt DateTime?
   members   WorkspaceMember[]
+  transactions FinanceTransaction[]
+  categories Category[]
 }
 
 model WorkspaceMember {
@@ -96,4 +121,67 @@ model WorkspaceMember {
 
   @@id([workspaceId, userId])
   @@index([userId])
+}
+
+model FinanceTransaction {
+  id              String          @id @default(uuid()) @db.Uuid
+  workspaceId     String          @db.Uuid
+  createdByUserId String
+  type            TransactionType
+  amount          Decimal         @db.Decimal(16, 2)
+  occurredOn      DateTime        @db.Date
+  description     String          @db.VarChar(160)
+  category        String          @db.VarChar(80)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy       User            @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, type, occurredOn])
+  @@index([createdByUserId])
+}
+
+model Category {
+  id              String          @id @default(uuid()) @db.Uuid
+  workspaceId     String          @db.Uuid
+  name            String          @db.VarChar(80)
+  normalizedName  String          @db.VarChar(80)
+  type            TransactionType
+  icon            String          @db.VarChar(40)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, type, normalizedName])
+  @@index([workspaceId, type])
+}
+
+model UserPreference {
+  userId          String   @id
+  currency        String   @default("IDR")
+  periodStart     Int      @default(1)
+  quickAmounts    Boolean  @default(true)
+  dailyReminder   Boolean  @default(false)
+  sharedActivity  Boolean  @default(false)
+  weeklySummary   Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PlatformSetting {
+  id                String   @id
+  requireTwoFactor  Boolean  @default(false)
+  autoLockSession   Boolean  @default(false)
+  failedLoginAlerts Boolean  @default(false)
+  maintenanceMode   Boolean  @default(false)
+  updatedAt         DateTime @updatedAt
+  updatedBy         String?
+}
+
+model FailedLoginAttempt {
+  emailDigest      String   @id
+  attempts         Int      @default(1)
+  windowStartedAt  DateTime @default(now())
+  alertSentAt      DateTime?
 }

@@ -1,14 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
-import {
-  customCategoriesChangedEvent,
-  readCustomCategories,
-  type CustomCategory,
-} from "@/lib/custom-categories";
+import { useTransactionCategories } from "@/components/dashboard/use-transaction-categories";
 
 type TransactionType = "income" | "expense";
 type FilterType = "all" | TransactionType;
@@ -106,8 +102,6 @@ function formatDate(value: string) {
 
 export function DashboardView() {
   const [transactions, setTransactions] = useState(initialTransactions);
-  const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
-  const [categoryStorageError, setCategoryStorageError] = useState("");
   const [filter, setFilter] = useState<FilterType>("all");
   const [chartFilter, setChartFilter] = useState<FilterType>("all");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
@@ -115,32 +109,8 @@ export function DashboardView() {
   const [totals, setTotals] = useState({ income: 18_500_000, expense: 8_900_000 });
   const net = totals.income - totals.expense;
   const expenseRatio = Math.round((totals.expense / totals.income) * 100);
-
-  useEffect(() => {
-    function syncCategories() {
-      try {
-        setCustomCategories(readCustomCategories());
-        setCategoryStorageError("");
-      } catch (error) {
-        setCategoryStorageError(error instanceof Error ? error.message : "Gagal memuat kategori kustom.");
-      }
-    }
-
-    syncCategories();
-    window.addEventListener("storage", syncCategories);
-    window.addEventListener(customCategoriesChangedEvent, syncCategories);
-    return () => {
-      window.removeEventListener("storage", syncCategories);
-      window.removeEventListener(customCategoriesChangedEvent, syncCategories);
-    };
-  }, []);
-
-  const entryCategories = [
-    ...(entryType === "income"
-      ? ["Gaji", "Proyek lepas", "Investasi", "Bonus", "Lainnya"]
-      : ["Makan & kebutuhan", "Tagihan & rutin", "Transportasi", "Lainnya"]),
-    ...customCategories.filter((category) => category.type === entryType).map((category) => category.name),
-  ];
+  const { categories: entryCategories, error: categoryStorageError } =
+    useTransactionCategories(entryType);
 
   const visibleTransactions = useMemo(
     () => transactions.filter((transaction) => filter === "all" || transaction.type === filter),

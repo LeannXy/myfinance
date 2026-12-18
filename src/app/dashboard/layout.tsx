@@ -1,7 +1,7 @@
 import { Suspense, type ReactNode } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { getActiveAccount } from "@/lib/auth/guards";
 
 export default function DashboardLayout({
   children,
@@ -16,12 +16,10 @@ export default function DashboardLayout({
 }
 
 async function RequireSession({ children }: Readonly<{ children: ReactNode }>) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session) {
-    redirect("/login");
+  const account = await getActiveAccount(await headers());
+  if (!account) redirect("/login");
+  if (account.settings.maintenanceMode && account.user.role !== "PLATFORM_ADMIN") {
+    redirect("/maintenance");
   }
 
   return children;

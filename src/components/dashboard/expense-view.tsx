@@ -3,11 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
 import { Icon } from "@/components/ui/icon";
-import {
-  customCategoriesChangedEvent,
-  readCustomCategories,
-  type CustomCategory,
-} from "@/lib/custom-categories";
+import { useTransactionCategories } from "@/components/dashboard/use-transaction-categories";
 
 type ExpenseRecord = {
   id: string;
@@ -17,56 +13,55 @@ type ExpenseRecord = {
   amount: number;
 };
 
-const categories = ["Semua", "Makan & kebutuhan", "Tagihan & rutin", "Transportasi", "Lainnya"];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const decemberExpenses: Omit<ExpenseRecord, "id">[] = [
-  { date: "2026-12-15", description: "Belanja kebutuhan harian", category: "Makan & kebutuhan", amount: 485_000 },
-  { date: "2026-12-14", description: "Sarapan dan kopi", category: "Makan & kebutuhan", amount: 245_000 },
-  { date: "2026-12-13", description: "Belanja sayur dan buah", category: "Makan & kebutuhan", amount: 370_000 },
-  { date: "2026-12-11", description: "Makan bersama keluarga", category: "Makan & kebutuhan", amount: 620_000 },
-  { date: "2026-12-09", description: "Belanja mingguan", category: "Makan & kebutuhan", amount: 450_000 },
-  { date: "2026-12-06", description: "Stok kebutuhan dapur", category: "Makan & kebutuhan", amount: 560_000 },
-  { date: "2026-12-04", description: "Makan siang kantor", category: "Makan & kebutuhan", amount: 410_000 },
-  { date: "2026-12-02", description: "Belanja bahan makanan", category: "Makan & kebutuhan", amount: 776_000 },
-  { date: "2026-12-12", description: "Tagihan internet dan listrik", category: "Tagihan & rutin", amount: 920_000 },
-  { date: "2026-12-10", description: "Iuran tempat tinggal", category: "Tagihan & rutin", amount: 450_000 },
-  { date: "2026-12-08", description: "Paket data dan langganan", category: "Tagihan & rutin", amount: 350_000 },
-  { date: "2026-12-05", description: "Tagihan air dan kebersihan", category: "Tagihan & rutin", amount: 520_000 },
-  { date: "2026-12-01", description: "Langganan streaming", category: "Tagihan & rutin", amount: 252_000 },
-  { date: "2026-12-10", description: "Isi BBM dan tol mingguan", category: "Transportasi", amount: 340_000 },
-  { date: "2026-12-08", description: "Parkir dan transportasi", category: "Transportasi", amount: 200_000 },
-  { date: "2026-12-07", description: "Ojek online", category: "Transportasi", amount: 260_000 },
-  { date: "2026-12-04", description: "Transportasi harian", category: "Transportasi", amount: 300_000 },
-  { date: "2026-12-02", description: "Servis ringan kendaraan", category: "Transportasi", amount: 324_000 },
-  { date: "2026-12-14", description: "Perlengkapan alat tulis", category: "Lainnya", amount: 118_000 },
-  { date: "2026-12-12", description: "Obat dan vitamin", category: "Lainnya", amount: 150_000 },
-  { date: "2026-12-09", description: "Hadiah ulang tahun", category: "Lainnya", amount: 200_000 },
-  { date: "2026-12-06", description: "Perawatan pribadi", category: "Lainnya", amount: 250_000 },
-  { date: "2026-12-03", description: "Laundry", category: "Lainnya", amount: 150_000 },
-  { date: "2026-12-01", description: "Kebutuhan rumah lainnya", category: "Lainnya", amount: 200_000 },
-];
+function parseExpenseRecord(value: unknown): ExpenseRecord {
+  if (!isRecord(value)) {
+    throw new Error("Respons pengeluaran dari server tidak valid.");
+  }
 
-const otherMonthExpenses: Omit<ExpenseRecord, "id">[] = [
-  { date: "2026-11-15", description: "Belanja kebutuhan bulanan", category: "Makan & kebutuhan", amount: 4_300_000 },
-  { date: "2026-11-12", description: "Tagihan rutin bulanan", category: "Tagihan & rutin", amount: 2_900_000 },
-  { date: "2026-11-08", description: "Transportasi November", category: "Transportasi", amount: 1_450_000 },
-  { date: "2026-11-02", description: "Pengeluaran lainnya", category: "Lainnya", amount: 1_130_000 },
-  { date: "2026-10-15", description: "Belanja kebutuhan bulanan", category: "Makan & kebutuhan", amount: 4_000_000 },
-  { date: "2026-10-12", description: "Tagihan rutin bulanan", category: "Tagihan & rutin", amount: 2_600_000 },
-  { date: "2026-10-08", description: "Transportasi Oktober", category: "Transportasi", amount: 1_400_000 },
-  { date: "2026-10-02", description: "Pengeluaran lainnya", category: "Lainnya", amount: 1_100_000 },
-];
+  const amount = Number(value.amount);
+  if (
+    typeof value.id !== "string" ||
+    typeof value.date !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value.date) ||
+    typeof value.description !== "string" ||
+    typeof value.category !== "string" ||
+    !Number.isFinite(amount) ||
+    amount <= 0
+  ) {
+    throw new Error("Respons pengeluaran dari server tidak valid.");
+  }
 
-const initialRecords: ExpenseRecord[] = [...decemberExpenses, ...otherMonthExpenses].map((record, index) => ({
-  ...record,
-  id: `expense-${index + 1}`,
-}));
+  return {
+    id: value.id,
+    date: value.date,
+    description: value.description,
+    category: value.category,
+    amount,
+  };
+}
 
-const historicalTrend: Record<string, number> = {
-  "2026-07": 8_100_000,
-  "2026-08": 9_000_000,
-  "2026-09": 7_200_000,
-};
+function parseExpenseRecords(value: unknown): ExpenseRecord[] {
+  if (!isRecord(value) || !Array.isArray(value.records)) {
+    throw new Error("Respons pengeluaran dari server tidak valid.");
+  }
+  return value.records.map(parseExpenseRecord);
+}
+
+async function getApiError(response: Response, fallback: string) {
+  try {
+    const payload: unknown = await response.json();
+    if (isRecord(payload) && typeof payload.error === "string") {
+      return payload.error;
+    }
+  } catch {
+    // Use the status-based message below when the response has no JSON body.
+  }
+  return `${fallback} (HTTP ${response.status}).`;
+}
 
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat("id-ID", {
@@ -112,49 +107,53 @@ function getCategoryColor(category: string) {
 }
 
 export function ExpenseView() {
-  const [records, setRecords] = useState(initialRecords);
-  const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
-  const [categoryStorageError, setCategoryStorageError] = useState("");
-  const [period, setPeriod] = useState("2026-12");
+  const [records, setRecords] = useState<ExpenseRecord[]>([]);
+  const [period, setPeriod] = useState(() => getToday().slice(0, 7));
   const [categoryFilter, setCategoryFilter] = useState("Semua");
   const [search, setSearch] = useState("");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
   const [entryError, setEntryError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const { categories: availableCategories, error: categoryStorageError } =
+    useTransactionCategories("expense");
 
   useEffect(() => {
-    function syncCategories() {
+    let active = true;
+
+    async function loadExpenses() {
       try {
-        setCustomCategories(readCustomCategories());
-        setCategoryStorageError("");
+        const response = await fetch("/api/user/expense", { cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(await getApiError(response, "Gagal memuat pengeluaran"));
+        }
+        const loadedRecords = parseExpenseRecords(await response.json());
+        if (active) {
+          setRecords(loadedRecords);
+          setLoadError("");
+        }
       } catch (error) {
-        setCategoryStorageError(error instanceof Error ? error.message : "Gagal memuat kategori kustom.");
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : "Gagal memuat pengeluaran.");
+        }
+      } finally {
+        if (active) setIsLoading(false);
       }
     }
 
-    syncCategories();
-    window.addEventListener("storage", syncCategories);
-    window.addEventListener(customCategoriesChangedEvent, syncCategories);
+    void loadExpenses();
     return () => {
-      window.removeEventListener("storage", syncCategories);
-      window.removeEventListener(customCategoriesChangedEvent, syncCategories);
+      active = false;
     };
   }, []);
 
-  const availableCategories = useMemo(
-    () => [
-      ...new Set([
-        ...categories.slice(1),
-        ...customCategories.filter((category) => category.type === "expense").map((category) => category.name),
-      ]),
-    ],
-    [customCategories],
-  );
   const filterCategories = ["Semua", ...availableCategories];
 
   const periods = useMemo(
-    () => [...new Set(records.map((record) => record.date.slice(0, 7)))].sort((a, b) => b.localeCompare(a)),
-    [records],
+    () => [...new Set([period, ...records.map((record) => record.date.slice(0, 7))])].sort((a, b) => b.localeCompare(a)),
+    [period, records],
   );
   const periodRecords = useMemo(
     () =>
@@ -192,9 +191,7 @@ export function ExpenseView() {
     : null;
   const periodDate = new Date(`${period}-01T12:00:00`);
   const daysInMonth = new Date(periodDate.getFullYear(), periodDate.getMonth() + 1, 0).getDate();
-  const trendPeriods = [...new Set([...Object.keys(historicalTrend), ...periods])]
-    .sort((a, b) => a.localeCompare(b))
-    .slice(-6);
+  const trendPeriods = [...periods].sort((a, b) => a.localeCompare(b)).slice(-6);
   const trendData = trendPeriods.map((month) => {
     const periodTotal = records
       .filter((record) => record.date.startsWith(month))
@@ -202,7 +199,7 @@ export function ExpenseView() {
     return {
       key: month,
       label: formatPeriod(month, { month: "short" }),
-      amount: periodTotal || historicalTrend[month] || 0,
+      amount: periodTotal,
     };
   });
   const maxTrend = Math.max(...trendData.map((item) => item.amount), 1);
@@ -214,33 +211,52 @@ export function ExpenseView() {
         ? `${Math.abs(changePercentage)}% lebih hemat dari bulan sebelumnya`
         : `${changePercentage}% lebih tinggi dari bulan sebelumnya`;
 
-  function addExpense(event: FormEvent<HTMLFormElement>) {
+  async function addExpense(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
     const description = String(formData.get("description") ?? "").trim();
-    const amount = Number(formData.get("amount"));
+    const amount = String(formData.get("amount") ?? "").trim();
     const category = String(formData.get("category") ?? "");
     const date = String(formData.get("date") ?? "");
 
-    if (!description || !Number.isFinite(amount) || amount <= 0 || !category || !date) {
+    if (!description || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !category || !date) {
       setEntryError("Lengkapi semua kolom dan masukkan nominal yang valid.");
       return;
     }
 
-    setRecords((current) =>
-      [
-        { id: crypto.randomUUID(), date, description, category, amount },
-        ...current,
-      ].sort((a, b) => b.date.localeCompare(a.date)),
-    );
-    setPeriod(date.slice(0, 7));
-    setCategoryFilter("Semua");
-    setSearch("");
+    setIsSaving(true);
     setEntryError("");
-    setNotice("Pengeluaran berhasil dicatat.");
-    setIsEntryOpen(false);
-    form.reset();
+    try {
+      const response = await fetch("/api/user/expense", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ description, amount, category, date }),
+      });
+      if (!response.ok) {
+        throw new Error(await getApiError(response, "Gagal menyimpan pengeluaran"));
+      }
+
+      const payload: unknown = await response.json();
+      const record = isRecord(payload) ? parseExpenseRecord(payload.record) : null;
+      if (!record) {
+        throw new Error("Respons penyimpanan pengeluaran dari server tidak valid.");
+      }
+
+      setRecords((current) =>
+        [record, ...current].sort((a, b) => b.date.localeCompare(a.date)),
+      );
+      setPeriod(record.date.slice(0, 7));
+      setCategoryFilter("Semua");
+      setSearch("");
+      setNotice("Pengeluaran berhasil disimpan.");
+      setIsEntryOpen(false);
+      form.reset();
+    } catch (error) {
+      setEntryError(error instanceof Error ? error.message : "Gagal menyimpan pengeluaran.");
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   function openEntry() {
@@ -300,6 +316,12 @@ export function ExpenseView() {
               </button>
             </div>
           )}
+          {loadError && (
+            <p className="rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
+              {loadError}
+            </p>
+          )}
+          {isLoading && <p className="text-xs text-[#73766e]" role="status">Memuat pengeluaran...</p>}
           {categoryStorageError && (
             <p className="rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
               {categoryStorageError}
@@ -486,7 +508,11 @@ export function ExpenseView() {
                   ))}
                 </tbody>
               </table>
-              {visibleRecords.length === 0 && <EmptyState message="Tidak ada pengeluaran yang cocok dengan pencarian atau filter." />}
+              {visibleRecords.length === 0 && (
+                <EmptyState
+                  message={isLoading ? "Memuat pengeluaran..." : "Tidak ada pengeluaran yang cocok dengan pencarian atau filter."}
+                />
+              )}
             </div>
 
             <div className="divide-y divide-[#f0efe9] sm:hidden">
@@ -509,12 +535,16 @@ export function ExpenseView() {
                   <p className="shrink-0 text-right text-xs font-semibold text-[#ba1a1a]">−{formatMoney(record.amount)}</p>
                 </article>
               ))}
-              {visibleRecords.length === 0 && <EmptyState message="Tidak ada pengeluaran yang cocok dengan pencarian atau filter." />}
+              {visibleRecords.length === 0 && (
+                <EmptyState
+                  message={isLoading ? "Memuat pengeluaran..." : "Tidak ada pengeluaran yang cocok dengan pencarian atau filter."}
+                />
+              )}
             </div>
           </section>
 
           <p className="text-center text-[10px] text-[#85877f]">
-            Prototipe · data contoh dan catatan hanya tersedia selama halaman aktif
+            Pengeluaran tersimpan di ruang kerja pribadi Anda.
           </p>
         </main>
       </div>
@@ -569,10 +599,11 @@ export function ExpenseView() {
                   <span className="mr-3 text-sm text-[#73766e]">Rp</span>
                   <input
                     className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-                    min="1"
+                    min="0.01"
                     name="amount"
                     placeholder="0"
                     required
+                    step="0.01"
                     type="number"
                   />
                 </div>
@@ -601,13 +632,14 @@ export function ExpenseView() {
               </div>
               {entryError && <p className="text-xs text-[#b23c31]" role="alert">{entryError}</p>}
               <button
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#ba1a1a] text-sm font-semibold text-white transition hover:bg-[#971712]"
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#ba1a1a] text-sm font-semibold text-white transition hover:bg-[#971712] disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={isSaving}
                 type="submit"
               >
-                <Icon className="size-4" name="check" />
-                Simpan pengeluaran
+                {!isSaving && <Icon className="size-4" name="check" />}
+                {isSaving ? "Menyimpan..." : "Simpan pengeluaran"}
               </button>
-              <p className="text-center text-[10px] text-[#85877f]">Catatan hanya tersedia selama halaman ini aktif.</p>
+              <p className="text-center text-[10px] text-[#85877f]">Data tersimpan di akun OTW Anda.</p>
             </form>
           </section>
         </div>

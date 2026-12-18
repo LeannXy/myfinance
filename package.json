@@ -16,6 +16,7 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@prisma/migrate": "^7.10.1",
     "better-auth": "^1.7.30",
     "next": "16.5.2",
     "nodemailer": "^10.6.7",
@@ -30,6 +31,7 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "dotenv": "^17.4.2",
     "eslint": "^10",
     "eslint-config-next": "16.5.2",
     "prisma": "^7.10.1",

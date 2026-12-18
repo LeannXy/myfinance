@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
 import { Icon } from "@/components/ui/icon";
@@ -46,22 +46,77 @@ function ToggleRow({
 const fieldClassName =
   "min-h-11 w-full rounded-xl border border-[#dedbd4] bg-white px-3.5 text-sm text-[#191a18] outline-none transition focus:border-[#0d6c44] focus:ring-2 focus:ring-[#0d6c44]/10";
 
+type Preferences = {
+  currency: string;
+  periodStart: number;
+  quickAmounts: boolean;
+  dailyReminder: boolean;
+  sharedActivity: boolean;
+  weeklySummary: boolean;
+};
+
+const defaultPreferences: Preferences = {
+  currency: "IDR",
+  periodStart: 1,
+  quickAmounts: true,
+  dailyReminder: false,
+  sharedActivity: false,
+  weeklySummary: false,
+};
+
 export function UserSettingsView() {
   const router = useRouter();
-  const [name, setName] = useState("Nadya Pratama");
-  const [email, setEmail] = useState("nadya.pratama@kasku.id");
-  const [currency, setCurrency] = useState("IDR");
-  const [periodStart, setPeriodStart] = useState("1");
-  const [quickAmounts, setQuickAmounts] = useState(true);
-  const [notifications, setNotifications] = useState({
-    dailyReminder: true,
-    sharedActivity: true,
-    weeklySummary: false,
-  });
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [initialEmail, setInitialEmail] = useState("");
+  const [preferences, setPreferences] = useState(defaultPreferences);
   const [notice, setNotice] = useState("");
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [passwordError, setPasswordError] = useState("");
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
+  const [isUpdatingTwoFactor, setIsUpdatingTwoFactor] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadSettings() {
+      try {
+        const response = await fetch("/api/user/settings", { cache: "no-store" });
+        if (response.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        if (!response.ok) throw new Error("Settings could not be loaded.");
+
+        const result = (await response.json()) as {
+          user: { name: string; email: string; twoFactorEnabled: boolean };
+          preferences: Preferences;
+        };
+        if (!active) return;
+        setName(result.user.name);
+        setEmail(result.user.email);
+        setInitialEmail(result.user.email);
+        setTwoFactorEnabled(result.user.twoFactorEnabled);
+        setPreferences(result.preferences);
+      } catch {
+        if (active) setNotice("Pengaturan gagal dimuat. Muat ulang halaman untuk mencoba lagi.");
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    }
+
+    void loadSettings();
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   async function signOut() {
     setIsSigningOut(true);
@@ -82,34 +137,158 @@ export function UserSettingsView() {
     }
   }
 
-  function saveSettings() {
-    setNotice(
-      "Perubahan tersimpan sementara di tampilan ini. Backend akun belum tersedia.",
-    );
+  async function saveSettings() {
+    setIsSaving(true);
+    setNotice("");
+
+    try {
+      if (email.trim().toLowerCase() !== initialEmail.toLowerCase()) {
+        const { error } = await authClient.changeEmail({
+          newEmail: email.trim().toLowerCase(),
+          callbackURL: "/dashboard/pengaturan",
+        });
+        if (error) {
+          setNotice("Permintaan perubahan email gagal. Periksa alamat email dan coba lagi.");
+          return;
+        }
+      }
+
+      const response = await fetch("/api/user/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, preferences }),
+      });
+      if (!response.ok) {
+        setNotice("Pengaturan gagal disimpan. Periksa kembali data dan coba lagi.");
+        return;
+      }
+
+      const result = (await response.json()) as {
+        user: { name: string; email: string };
+        preferences: Preferences;
+      };
+      setName(result.user.name);
+      setPreferences(result.preferences);
+      if (email.trim().toLowerCase() !== initialEmail.toLowerCase()) {
+        setEmail(initialEmail);
+        setNotice("Tautan konfirmasi perubahan email telah dikirim ke alamat email saat ini.");
+      } else {
+        setNotice("Perubahan pengaturan berhasil disimpan.");
+      }
+    } catch {
+      setNotice("Layanan pengaturan tidak dapat dihubungi. Coba kembali.");
+    } finally {
+      setIsSaving(false);
+    }
   }
 
-  function updateNotification(key: keyof typeof notifications) {
-    setNotifications((current) => ({ ...current, [key]: !current[key] }));
+  function updatePreference<K extends keyof Preferences>(
+    key: K,
+    value: Preferences[K],
+  ) {
+    setPreferences((current) => ({ ...current, [key]: value }));
     setNotice("");
   }
 
-  function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const currentPassword = String(formData.get("current-password"));
     const newPassword = String(formData.get("new-password"));
     const confirmation = String(formData.get("confirm-password"));
 
+    setPasswordError("");
     if (newPassword !== confirmation) {
       setPasswordError("Konfirmasi kata sandi baru belum sama.");
       return;
     }
 
-    setPasswordOpen(false);
-    setPasswordError("");
-    setNotice(
-      "Autentikasi belum terhubung. Kata sandi tidak diubah atau disimpan.",
-    );
-    event.currentTarget.reset();
+    setIsChangingPassword(true);
+    try {
+      const { error } = await authClient.changePassword({
+        currentPassword,
+        newPassword,
+        revokeOtherSessions: true,
+      });
+      if (error) {
+        setPasswordError("Kata sandi saat ini salah atau kata sandi baru tidak memenuhi syarat.");
+        return;
+      }
+
+      form.reset();
+      setPasswordOpen(false);
+      setNotice("Kata sandi berhasil diubah. Sesi di perangkat lain telah diakhiri.");
+    } catch {
+      setPasswordError("Layanan autentikasi tidak dapat dihubungi. Coba kembali.");
+    } finally {
+      setIsChangingPassword(false);
+    }
+  }
+
+  async function handleDeleteAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    setIsDeleting(true);
+    setNotice("");
+
+    try {
+      const response = await fetch("/api/user/account", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          password: String(formData.get("delete-password")),
+          confirmation: String(formData.get("delete-confirmation")),
+        }),
+      });
+      if (!response.ok) {
+        setNotice(
+          response.status === 409
+            ? "Akun administrator terakhir tidak dapat dinonaktifkan."
+            : "Akun tidak dapat dinonaktifkan. Periksa kata sandi dan email konfirmasi.",
+        );
+        return;
+      }
+
+      router.replace("/login?account=deactivated");
+      router.refresh();
+    } catch {
+      setNotice("Layanan akun tidak dapat dihubungi. Coba kembali.");
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  async function handleTwoFactorSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const password = String(formData.get("two-factor-password"));
+    setIsUpdatingTwoFactor(true);
+    setNotice("");
+
+    try {
+      const result = twoFactorEnabled
+        ? await authClient.twoFactor.disable({ password })
+        : await authClient.twoFactor.enable({ password, method: "otp" });
+
+      if (result.error) {
+        setNotice("Pengaturan verifikasi dua faktor gagal diperbarui. Periksa kata sandi.");
+        return;
+      }
+
+      const nextEnabled = !twoFactorEnabled;
+      setTwoFactorEnabled(nextEnabled);
+      setTwoFactorOpen(false);
+      setNotice(
+        nextEnabled
+          ? "2FA email aktif. Kode akan diminta saat masuk berikutnya."
+          : "2FA email telah dinonaktifkan.",
+      );
+    } catch {
+      setNotice("Layanan autentikasi tidak dapat dihubungi. Coba kembali.");
+    } finally {
+      setIsUpdatingTwoFactor(false);
+    }
   }
 
   return (
@@ -133,11 +312,14 @@ export function UserSettingsView() {
           <button
             type="button"
             onClick={saveSettings}
+            disabled={isLoading || isSaving}
             className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-[#0d6c44] px-4 text-xs font-semibold text-white transition hover:bg-[#095b38] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44] sm:min-h-11 sm:px-5 sm:text-sm"
           >
             <Icon name="check" className="size-4" />
-            <span className="hidden sm:inline">Simpan Perubahan</span>
-            <span className="sm:hidden">Simpan</span>
+            <span className="hidden sm:inline">
+              {isSaving ? "Menyimpan..." : "Simpan Perubahan"}
+            </span>
+            <span className="sm:hidden">{isSaving ? "Menyimpan..." : "Simpan"}</span>
           </button>
         </header>
 
@@ -161,31 +343,30 @@ export function UserSettingsView() {
                   aria-hidden="true"
                   className="flex size-12 shrink-0 items-center justify-center rounded-full bg-[#e8f5ec] text-sm font-bold text-[#0d6c44] sm:size-16 sm:text-base"
                 >
-                  NP
+                  {name
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part[0] ?? "")
+                    .join("")
+                    .toUpperCase()}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-base font-semibold sm:text-lg">{name}</p>
+                  <p className="truncate text-base font-semibold sm:text-lg">
+                    {isLoading ? "Memuat profil..." : name}
+                  </p>
                   <p className="truncate text-xs text-[#74776f] sm:text-sm">
-                    Bergabung sejak Januari 2026
-                    <span className="hidden sm:inline"> · 32 transaksi tercatat bulan ini</span>
+                    Email terverifikasi · Profil tersimpan di akun OTW
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setNotice("Penggantian foto belum tersedia pada prototipe.")
-                  }
-                  className="hidden shrink-0 rounded-full border border-[#dedbd4] px-3 py-2 text-xs font-medium text-[#555952] transition hover:bg-[#f6f3f2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44] lg:inline-flex"
-                >
-                  Ganti Foto
-                </button>
               </div>
 
-              <div className="mt-4 hidden grid-cols-2 gap-4 lg:grid">
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
                   Nama Lengkap
                   <input
                     type="text"
+                    required
+                    maxLength={80}
                     value={name}
                     onChange={(event) => {
                       setName(event.target.value);
@@ -205,6 +386,9 @@ export function UserSettingsView() {
                     }}
                     className={fieldClassName}
                   />
+                  <span className="text-[11px] font-normal text-[#74776f]">
+                    Perubahan email memerlukan konfirmasi dari alamat email saat ini.
+                  </span>
                 </label>
               </div>
             </section>
@@ -222,11 +406,10 @@ export function UserSettingsView() {
                 <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
                   Mata Uang Utama
                   <select
-                    value={currency}
-                    onChange={(event) => {
-                      setCurrency(event.target.value);
-                      setNotice("");
-                    }}
+                    value={preferences.currency}
+                    onChange={(event) =>
+                      updatePreference("currency", event.target.value)
+                    }
                     className={fieldClassName}
                   >
                     <option value="IDR">IDR — Rupiah Indonesia (Rp)</option>
@@ -237,11 +420,10 @@ export function UserSettingsView() {
                 <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
                   Awal Periode Bulanan
                   <select
-                    value={periodStart}
-                    onChange={(event) => {
-                      setPeriodStart(event.target.value);
-                      setNotice("");
-                    }}
+                    value={preferences.periodStart}
+                    onChange={(event) =>
+                      updatePreference("periodStart", Number(event.target.value))
+                    }
                     className={fieldClassName}
                   >
                     <option value="1">Tanggal 1 setiap bulan</option>
@@ -254,11 +436,10 @@ export function UserSettingsView() {
                 <ToggleRow
                   label="Tombol Nominal Cepat"
                   description="Tampilkan pintasan Rp 50rb, Rp 100rb, dan Rp 250rb saat mencatat transaksi baru"
-                  checked={quickAmounts}
-                  onChange={() => {
-                    setQuickAmounts((current) => !current);
-                    setNotice("");
-                  }}
+                  checked={preferences.quickAmounts}
+                  onChange={() =>
+                    updatePreference("quickAmounts", !preferences.quickAmounts)
+                  }
                 />
               </div>
             </section>
@@ -270,27 +451,33 @@ export function UserSettingsView() {
                   <span className="lg:hidden">Notifikasi</span>
                 </h2>
                 <p className="mt-1 text-xs leading-5 text-[#74776f] sm:text-sm">
-                  Atur pengingat dan pembaruan aktivitas akun Anda
+                  Simpan preferensi untuk layanan notifikasi mendatang. Email pengingat belum dikirim.
                 </p>
               </header>
               <div className="mt-2 divide-y divide-[#e7e4dd]">
                 <ToggleRow
                   label="Pengingat Catat Harian"
-                  description="Kirim pengingat setiap pukul 20:00 WIB jika belum ada catatan hari ini"
-                  checked={notifications.dailyReminder}
-                  onChange={() => updateNotification("dailyReminder")}
+                  description="Preferensi pengingat pukul 20:00 WIB; pengiriman belum tersedia"
+                  checked={preferences.dailyReminder}
+                  onChange={() =>
+                    updatePreference("dailyReminder", !preferences.dailyReminder)
+                  }
                 />
                 <ToggleRow
                   label="Aktivitas Kas Bersama"
-                  description="Beritahu saat anggota mencatat pemasukan maupun pengeluaran bersama"
-                  checked={notifications.sharedActivity}
-                  onChange={() => updateNotification("sharedActivity")}
+                  description="Preferensi pemberitahuan aktivitas; pengiriman belum tersedia"
+                  checked={preferences.sharedActivity}
+                  onChange={() =>
+                    updatePreference("sharedActivity", !preferences.sharedActivity)
+                  }
                 />
                 <ToggleRow
                   label="Ringkasan Arus Kas Mingguan"
-                  description="Kirim rekap pemasukan dan pengeluaran setiap Minggu malam via email"
-                  checked={notifications.weeklySummary}
-                  onChange={() => updateNotification("weeklySummary")}
+                  description="Preferensi ringkasan mingguan; pengiriman belum tersedia"
+                  checked={preferences.weeklySummary}
+                  onChange={() =>
+                    updatePreference("weeklySummary", !preferences.weeklySummary)
+                  }
                   className="hidden lg:flex"
                 />
               </div>
@@ -306,9 +493,10 @@ export function UserSettingsView() {
                 <Icon name="shield" className="size-[18px] text-[#0d6c44]" />
               </header>
               <div>
-                <h2 className="text-lg font-semibold">Sesi &amp; Kata Sandi</h2>
+                <h2 className="text-lg font-semibold">Keamanan Akun</h2>
                 <p className="mt-2 text-sm leading-5 text-[#444749]">
-                  Kata sandi terakhir diperbarui 42 hari lalu. Sesi aktif di 2 perangkat.
+                  Kata sandi dikelola aman. Verifikasi OTP email saat masuk:{" "}
+                  {twoFactorEnabled ? "aktif" : "nonaktif"}.
                 </p>
               </div>
               <button
@@ -320,6 +508,13 @@ export function UserSettingsView() {
                 className="min-h-11 w-full rounded-full bg-white px-4 text-sm font-semibold text-[#191a18] transition hover:bg-[#f6f3f2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
               >
                 Ubah Kata Sandi
+              </button>
+              <button
+                type="button"
+                onClick={() => setTwoFactorOpen(true)}
+                className="min-h-11 w-full rounded-full border border-white px-4 text-sm font-semibold text-[#191a18] transition hover:bg-white/70"
+              >
+                {twoFactorEnabled ? "Nonaktifkan 2FA" : "Aktifkan 2FA Email"}
               </button>
             </section>
 
@@ -334,20 +529,17 @@ export function UserSettingsView() {
                 Siapkan salinan catatan pemasukan, pengeluaran, dan kategori Anda.
               </p>
               <div className="flex items-center justify-between gap-2 rounded-xl bg-[#f6f3f2] px-3 py-3 text-xs">
-                <span className="text-[#74776f]">Data contoh</span>
+                <span className="text-[#74776f]">Data akun</span>
                 <span className="font-mono font-medium text-[#1c1b1b]">
-                  32 Transaksi · 12 Kategori
+                  Profil · Preferensi · Workspace
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setNotice("Arsip data belum tersedia pada prototipe ini.")
-                }
-                className="min-h-11 w-full rounded-full border border-[#dedbd4] px-4 text-sm font-semibold transition hover:bg-[#f6f3f2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
+              <a
+                href="/api/user/export"
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-full border border-[#dedbd4] px-4 text-sm font-semibold transition hover:bg-[#f6f3f2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
               >
                 Siapkan Arsip Data
-              </button>
+              </a>
             </section>
 
             <section className="hidden flex-col gap-4 rounded-2xl border border-[#dedbd4] bg-[#f3f0eb] p-5 lg:flex">
@@ -368,6 +560,13 @@ export function UserSettingsView() {
               >
                 {isSigningOut ? "Mengakhiri sesi..." : "Keluar dari Akun"}
               </button>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(true)}
+                className="min-h-11 w-full rounded-full border border-[#dedbd4] px-4 text-sm font-semibold text-[#93000a] transition hover:bg-[#ffdad6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ba1a1a]"
+              >
+                Nonaktifkan Akun
+              </button>
             </section>
 
             <section className="flex flex-col gap-3 rounded-2xl border border-[#dedbd4] bg-white p-4 lg:hidden">
@@ -383,17 +582,31 @@ export function UserSettingsView() {
               </button>
               <button
                 type="button"
+                onClick={() => setTwoFactorOpen(true)}
+                className="min-h-11 w-full rounded-full border border-[#dedbd4] bg-[#f6f3f2] px-4 text-sm font-semibold"
+              >
+                {twoFactorEnabled ? "Nonaktifkan 2FA" : "Aktifkan 2FA Email"}
+              </button>
+              <button
+                type="button"
                 onClick={signOut}
                 disabled={isSigningOut}
                 className="inline-flex min-h-11 w-full items-center justify-center rounded-full border border-[#ba1a1a] bg-[#ffdad6] px-4 text-sm font-semibold text-[#93000a] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSigningOut ? "Mengakhiri sesi..." : "Keluar dari Akun"}
               </button>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(true)}
+                className="min-h-11 w-full rounded-full border border-[#dedbd4] px-4 text-sm font-semibold text-[#93000a]"
+              >
+                Nonaktifkan Akun
+              </button>
             </section>
           </div>
 
           <p className="text-xs leading-5 text-[#74776f] lg:col-span-12">
-            Pengaturan pada halaman ini hanya disimpan sementara di tampilan ini. Perubahan profil, notifikasi, dan keamanan belum terhubung ke server.
+            Preferensi notifikasi disimpan ke akun, tetapi pengiriman email pengingat belum tersedia.
           </p>
           {notice && (
             <p
@@ -434,7 +647,7 @@ export function UserSettingsView() {
               </button>
             </header>
             <p className="mt-2 text-xs leading-5 text-[#74776f]">
-              Prototipe ini tidak mengubah kata sandi. Jangan masukkan kata sandi yang Anda gunakan.
+              Kata sandi saat ini digunakan untuk memverifikasi perubahan. Sesi lain akan diakhiri setelah kata sandi diperbarui.
             </p>
             <form
               className="mt-6 flex flex-col gap-4"
@@ -482,10 +695,128 @@ export function UserSettingsView() {
               )}
               <button
                 type="submit"
+                disabled={isChangingPassword}
                 className="mt-2 min-h-11 w-full rounded-full bg-[#0d6c44] px-5 text-sm font-semibold text-white hover:bg-[#095b38] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
               >
-                Simpan Kata Sandi
+                {isChangingPassword ? "Menyimpan..." : "Simpan Kata Sandi"}
               </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {twoFactorOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center">
+          <button
+            type="button"
+            aria-label="Tutup pengaturan verifikasi dua faktor"
+            onClick={() => setTwoFactorOpen(false)}
+            className="absolute inset-0 h-full w-full cursor-default"
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="two-factor-title"
+            className="relative z-10 w-full rounded-t-2xl bg-white p-5 sm:max-w-lg sm:rounded-2xl"
+          >
+            <h2 id="two-factor-title" className="text-xl font-semibold">
+              {twoFactorEnabled ? "Nonaktifkan 2FA?" : "Aktifkan 2FA email"}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-[#555952]">
+              {twoFactorEnabled
+                ? "Kode email tidak lagi diminta saat masuk."
+                : "Kode OTP email akan diminta saat Anda masuk di perangkat baru."}
+            </p>
+            <form className="mt-5 flex flex-col gap-4" onSubmit={handleTwoFactorSubmit}>
+              <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
+                Kata sandi saat ini
+                <input
+                  required
+                  type="password"
+                  name="two-factor-password"
+                  autoComplete="current-password"
+                  className={fieldClassName}
+                />
+              </label>
+              <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setTwoFactorOpen(false)}
+                  className="min-h-11 rounded-full border border-[#dedbd4] px-5 text-sm font-semibold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingTwoFactor}
+                  className="min-h-11 rounded-full bg-[#0d6c44] px-5 text-sm font-semibold text-white disabled:opacity-60"
+                >
+                  {isUpdatingTwoFactor ? "Menyimpan..." : "Konfirmasi"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {deleteOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center">
+          <button
+            type="button"
+            aria-label="Tutup konfirmasi nonaktifkan akun"
+            onClick={() => setDeleteOpen(false)}
+            className="absolute inset-0 h-full w-full cursor-default"
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-title"
+            className="relative z-10 w-full rounded-t-2xl bg-white p-5 sm:max-w-lg sm:rounded-2xl"
+          >
+            <h2 id="delete-account-title" className="text-xl font-semibold text-[#93000a]">
+              Nonaktifkan akun?
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-[#555952]">
+              Akun dan workspace pribadi akan disembunyikan, semua sesi akan
+              diakhiri, dan admin dapat memulihkannya. Data tidak dihapus permanen.
+            </p>
+            <form className="mt-5 flex flex-col gap-4" onSubmit={handleDeleteAccount}>
+              <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
+                Kata sandi saat ini
+                <input
+                  required
+                  type="password"
+                  name="delete-password"
+                  autoComplete="current-password"
+                  className={fieldClassName}
+                />
+              </label>
+              <label className="flex flex-col gap-2 text-xs font-semibold text-[#555952]">
+                Ketik email akun untuk konfirmasi
+                <input
+                  required
+                  type="email"
+                  name="delete-confirmation"
+                  autoComplete="email"
+                  className={fieldClassName}
+                />
+              </label>
+              <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDeleteOpen(false)}
+                  className="min-h-11 rounded-full border border-[#dedbd4] px-5 text-sm font-semibold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDeleting}
+                  className="min-h-11 rounded-full bg-[#ba1a1a] px-5 text-sm font-semibold text-white disabled:opacity-60"
+                >
+                  {isDeleting ? "Menonaktifkan..." : "Konfirmasi nonaktifkan"}
+                </button>
+              </div>
             </form>
           </section>
         </div>

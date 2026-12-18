@@ -1,6 +1,3 @@
--- CreateSchema
-CREATE SCHEMA IF NOT EXISTS "public";
-
 -- CreateEnum
 CREATE TYPE "WorkspaceType" AS ENUM ('PERSONAL', 'GROUP');
 

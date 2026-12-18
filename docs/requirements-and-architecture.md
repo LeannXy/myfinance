@@ -141,6 +141,8 @@ Dashboard dapat dirender di server untuk menghindari pengiriman data finansial y
 | `GET/POST /api/v1/categories` | Daftar dan buat kategori |
 | `GET /api/v1/dashboard/summary?from=...&to=...` | Ringkasan arus kas periode |
 
+Implementasi kategori pribadi saat ini tersedia melalui `GET/POST /api/user/categories` dan `PATCH/DELETE /api/user/categories/:id`. Kategori bawaan dipasok aplikasi; kategori kustom terikat workspace dan hanya dapat dihapus jika belum dipakai transaksi.
+
 Endpoint grup dan admin ditambahkan hanya setelah scope dan aturan perannya disetujui.
 
 ## 4. Model data konseptual dan ERD
@@ -322,6 +324,6 @@ Setiap tahap harus menjalankan pengujian yang relevan dan memperbaiki kegagalan 
 
 - Registrasi, verifikasi OTP, login, logout, dan sesi sudah memakai Better Auth serta PostgreSQL/Prisma.
 - Password dikelola dan di-hash oleh Better Auth; nilai OTP disimpan sebagai HMAC keyed digest. Akun mendapatkan workspace pribadi dengan peran `OWNER`.
-- Dashboard pengguna dialihkan ke login jika sesi tidak valid. Data transaksi, profil, kas bersama, dan halaman admin masih berupa prototipe UI dan belum menjadi data persisten atau fitur RBAC server.
+- Dashboard pengguna dialihkan ke login jika sesi tidak valid. Pencatatan dan daftar pemasukan serta pengeluaran dipersistensikan pada workspace pribadi melalui API yang memeriksa sesi aktif, mode maintenance, origin request, dan scope workspace; nominal disimpan sebagai `Decimal`. Kategori kustom juga disimpan per workspace melalui API terautentikasi; perubahan nama memperbarui label kategori pada transaksi terkait, sementara penghapusan ditolak jika kategori masih digunakan. Data transaksi dan kategori kustom pribadi tersedia pada ekspor akun. Kas bersama serta halaman admin masih memiliki bagian prototipe yang belum tersimpan atau belum seluruhnya dilindungi sebagai fitur RBAC server.
 - Compose menjalankan Mailpit, aplikasi Next.js non-root, migrasi Prisma, dan Nginx reverse proxy; PostgreSQL development menggunakan server Windows melalui Docker Desktop. Backup manual memakai custom archive PostgreSQL yang divalidasi dan disimpan di direktori lokal yang diabaikan Git. Backup terjadwal, penyimpanan off-site, PostgreSQL produksi, SMTP produksi, dan terminasi TLS tetap harus dikonfigurasi operator deployment.
 - Workflow GitHub Actions menjalankan lint, unit/integration test, build aplikasi/image; image hanya diterbitkan ke GHCR setelah verifikasi berhasil. Deployment ke host produksi belum diaktifkan karena target hosting belum ditentukan.

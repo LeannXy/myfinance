@@ -1,16 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
 import { Icon, type IconName } from "@/components/ui/icon";
 import {
   categoryIconOptions,
-  customCategoriesChangedEvent,
-  readCustomCategories,
-  saveCustomCategories,
+  isCategoryFlow,
+  isCategoryIcon,
+  normalizeCategoryName,
   type CategoryFlow,
-  type CustomCategory,
-} from "@/lib/custom-categories";
+} from "@/lib/category-options";
 
 type CategoryFilter = "all" | CategoryFlow;
 type CategoryOrigin = "Bawaan" | "Kustom";
@@ -25,21 +24,6 @@ type CategoryItem = {
   totalAmount: number;
 };
 
-const initialCategories: CategoryItem[] = [
-  { id: "food", name: "Makan & Kebutuhan", type: "expense", origin: "Bawaan", icon: "pie", transactionCount: 12, totalAmount: 3_916_000 },
-  { id: "utilities", name: "Tagihan & Utilitas", type: "expense", origin: "Bawaan", icon: "layers", transactionCount: 4, totalAmount: 2_492_000 },
-  { id: "transport", name: "Transportasi", type: "expense", origin: "Bawaan", icon: "arrow-up-right", transactionCount: 5, totalAmount: 1_335_000 },
-  { id: "salary", name: "Gaji & Honor", type: "income", origin: "Bawaan", icon: "wallet", transactionCount: 2, totalAmount: 14_500_000 },
-  { id: "freelance", name: "Proyek Freelance", type: "income", origin: "Bawaan", icon: "grid", transactionCount: 3, totalAmount: 3_120_000 },
-  { id: "subscriptions", name: "Hiburan & Langganan", type: "expense", origin: "Bawaan", icon: "calendar", transactionCount: 3, totalAmount: 610_000 },
-  { id: "home", name: "Belanja Rumah", type: "expense", origin: "Kustom", icon: "wallet", transactionCount: 2, totalAmount: 547_000 },
-  { id: "investment", name: "Dividen & Bunga", type: "income", origin: "Bawaan", icon: "chart", transactionCount: 2, totalAmount: 680_000 },
-  { id: "health", name: "Kesehatan", type: "expense", origin: "Bawaan", icon: "shield", transactionCount: 1, totalAmount: 185_000 },
-  { id: "education", name: "Pendidikan & Buku", type: "expense", origin: "Kustom", icon: "layers", transactionCount: 1, totalAmount: 215_000 },
-  { id: "coffee", name: "Kopi & Nongkrong", type: "expense", origin: "Kustom", icon: "pie", transactionCount: 4, totalAmount: 320_000 },
-  { id: "bonus", name: "Bonus & Hadiah", type: "income", origin: "Bawaan", icon: "check", transactionCount: 1, totalAmount: 200_000 },
-];
-
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat("id-ID", {
     style: "currency",
@@ -51,54 +35,168 @@ function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Terjadi kesalahan saat memuat kategori.";
 }
 
+function parseCategoryItems(value: unknown): CategoryItem[] {
+  if (typeof value !== "object" || value === null || !("categories" in value) || !Array.isArray(value.categories)) {
+    throw new Error("Respons kategori dari server tidak valid.");
+  }
+
+  return value.categories.map((item): CategoryItem => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("id" in item) ||
+      !("name" in item) ||
+      !("type" in item) ||
+      !("origin" in item) ||
+      !("icon" in item) ||
+      !("transactionCount" in item) ||
+      !("totalAmount" in item) ||
+      typeof item.id !== "string" ||
+      typeof item.name !== "string" ||
+      !isCategoryFlow(item.type) ||
+      (item.origin !== "Bawaan" && item.origin !== "Kustom") ||
+      !isCategoryIcon(item.icon) ||
+      typeof item.transactionCount !== "number" ||
+      typeof item.totalAmount !== "number"
+    ) {
+      throw new Error("Respons kategori dari server tidak valid.");
+    }
+
+    return {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      origin: item.origin,
+      icon: item.icon,
+      transactionCount: item.transactionCount,
+      totalAmount: item.totalAmount,
+    };
+  });
+}
+
+function parseLegacyCategories(value: unknown) {
+  if (!Array.isArray(value) || value.length > 100) {
+    throw new Error("Kategori lokal lama tidak valid. Data lokal tetap dipertahankan.");
+  }
+
+  return value.map((item) => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("name" in item) ||
+      !("type" in item) ||
+      !("icon" in item) ||
+      typeof item.name !== "string" ||
+      !isCategoryFlow(item.type) ||
+      !isCategoryIcon(item.icon) ||
+      item.name.normalize("NFC").trim().length < 1 ||
+      item.name.normalize("NFC").trim().length > 80
+    ) {
+      throw new Error("Kategori lokal lama tidak valid. Data lokal tetap dipertahankan.");
+    }
+
+    return {
+      name: item.name.normalize("NFC").trim(),
+      type: item.type,
+      icon: item.icon,
+    };
+  });
+}
+
 export function CategoryView() {
-  const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
-  const [storageError, setStorageError] = useState("");
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [loadError, setLoadError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<CategoryFilter>("all");
   const [search, setSearch] = useState("");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
   const [entryType, setEntryType] = useState<CategoryFlow>("expense");
   const [entryIcon, setEntryIcon] = useState<IconName>("pie");
   const [entryName, setEntryName] = useState("");
+  const [editingCategory, setEditingCategory] = useState<CategoryItem | null>(null);
   const [entryError, setEntryError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    function syncCategories() {
+    let active = true;
+
+    async function loadCategories() {
       try {
-        setCustomCategories(readCustomCategories());
-        setStorageError("");
+        const response = await fetch("/api/user/categories", { cache: "no-store" });
+        if (!response.ok) {
+          let message = `Gagal memuat kategori (HTTP ${response.status}).`;
+          try {
+            const payload: unknown = await response.json();
+            if (
+              typeof payload === "object" &&
+              payload !== null &&
+              "error" in payload &&
+              typeof payload.error === "string"
+            ) {
+              message = payload.error;
+            }
+          } catch {
+            // Use the status-based message for responses without JSON.
+          }
+          throw new Error(message);
+        }
+
+        let loadedCategories = parseCategoryItems(await response.json());
+        const legacyCategories = window.localStorage.getItem("kasku.custom-categories");
+        if (legacyCategories) {
+          const parsedLegacy = parseLegacyCategories(JSON.parse(legacyCategories));
+          for (const category of parsedLegacy) {
+            const alreadyExists = loadedCategories.some(
+              (savedCategory) =>
+                savedCategory.type === category.type &&
+                normalizeCategoryName(savedCategory.name) ===
+                  normalizeCategoryName(category.name),
+            );
+            if (alreadyExists) continue;
+
+            const importResponse = await fetch("/api/user/categories", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(category),
+            });
+            if (!importResponse.ok && importResponse.status !== 409) {
+              throw new Error(
+                `Gagal memindahkan kategori lokal "${category.name}" (HTTP ${importResponse.status}). Data lokal tetap dipertahankan.`,
+              );
+            }
+          }
+          window.localStorage.removeItem("kasku.custom-categories");
+          const refreshedResponse = await fetch("/api/user/categories", { cache: "no-store" });
+          if (!refreshedResponse.ok) {
+            throw new Error(`Kategori telah dipindahkan, tetapi daftar gagal dimuat ulang (HTTP ${refreshedResponse.status}).`);
+          }
+          loadedCategories = parseCategoryItems(await refreshedResponse.json());
+        }
+
+        if (active) {
+          setCategories(loadedCategories);
+          setLoadError("");
+        }
       } catch (error) {
-        setStorageError(getErrorMessage(error));
+        if (active) setLoadError(getErrorMessage(error));
+      } finally {
+        if (active) setIsLoading(false);
       }
     }
 
-    syncCategories();
-    window.addEventListener("storage", syncCategories);
-    window.addEventListener(customCategoriesChangedEvent, syncCategories);
-    return () => {
-      window.removeEventListener("storage", syncCategories);
-      window.removeEventListener(customCategoriesChangedEvent, syncCategories);
-    };
+    void loadCategories();
+    return () => { active = false; };
   }, []);
 
-  const categories = useMemo<CategoryItem[]>(
-    () => [
-      ...initialCategories,
-      ...customCategories.map((category) => ({
-        ...category,
-        origin: "Kustom" as const,
-        transactionCount: 0,
-        totalAmount: 0,
-      })),
-    ],
-    [customCategories],
-  );
   const expenseCategories = categories.filter((category) => category.type === "expense");
   const incomeCategories = categories.filter((category) => category.type === "income");
   const customCount = categories.filter((category) => category.origin === "Kustom").length;
   const builtinCount = categories.length - customCount;
-  const mostActive = [...categories].sort((a, b) => b.transactionCount - a.transactionCount)[0];
+  const mostActive = categories
+    .filter((category) => category.transactionCount > 0)
+    .sort((a, b) => b.transactionCount - a.transactionCount)[0];
   const filteredCategories = categories.filter((category) => {
     const matchesType = filter === "all" || category.type === filter;
     const matchesSearch = category.name.toLocaleLowerCase("id-ID").includes(search.trim().toLocaleLowerCase("id-ID"));
@@ -109,48 +207,108 @@ export function CategoryView() {
     setEntryType("expense");
     setEntryIcon("pie");
     setEntryName("");
+    setEditingCategory(null);
+    setEntryError("");
+    setIsEntryOpen(true);
+  }
+
+  function openEdit(category: CategoryItem) {
+    setEntryType(category.type);
+    setEntryIcon(category.icon);
+    setEntryName(category.name);
+    setEditingCategory(category);
     setEntryError("");
     setIsEntryOpen(true);
   }
 
   function closeEntry() {
     setIsEntryOpen(false);
+    setEditingCategory(null);
     setEntryError("");
   }
 
-  function addCategory(event: FormEvent<HTMLFormElement>) {
+  async function saveCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = entryName.trim();
     if (!name) {
       setEntryError("Masukkan nama kategori.");
       return;
     }
-    if (categories.some((category) => category.name.toLocaleLowerCase("id-ID") === name.toLocaleLowerCase("id-ID"))) {
+    if (categories.some((category) =>
+      category.type === entryType &&
+      category.id !== editingCategory?.id &&
+      category.name.toLocaleLowerCase("id-ID") === name.toLocaleLowerCase("id-ID")
+    )) {
       setEntryError("Nama kategori sudah digunakan.");
       return;
     }
 
-    const newCategory: CustomCategory = {
-      id: crypto.randomUUID(),
-      name,
-      type: entryType,
-      icon: entryIcon,
-    };
-    const updatedCategories = [...customCategories, newCategory];
-
+    setIsSaving(true);
+    setEntryError("");
     try {
-      saveCustomCategories(updatedCategories);
-    } catch (error) {
-      if (error instanceof DOMException) {
-        setEntryError("Browser tidak dapat menyimpan kategori. Periksa ruang penyimpanan dan coba lagi.");
-        return;
+      const response = await fetch(
+        editingCategory
+          ? `/api/user/categories/${encodeURIComponent(editingCategory.id)}`
+          : "/api/user/categories",
+        {
+          method: editingCategory ? "PATCH" : "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, type: entryType, icon: entryIcon }),
+        },
+      );
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        const message =
+          typeof payload === "object" &&
+          payload !== null &&
+          "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : `Gagal menyimpan kategori (HTTP ${response.status}).`;
+        throw new Error(message);
       }
-      throw error;
-    }
 
-    setCustomCategories(updatedCategories);
-    setNotice(`Kategori "${name}" berhasil ditambahkan.`);
-    setIsEntryOpen(false);
+      const listResponse = await fetch("/api/user/categories", { cache: "no-store" });
+      if (!listResponse.ok) {
+        throw new Error(`Kategori tersimpan, tetapi daftar gagal dimuat ulang (HTTP ${listResponse.status}).`);
+      }
+      setCategories(parseCategoryItems(await listResponse.json()));
+      setNotice(`Kategori "${name}" berhasil ${editingCategory ? "diperbarui" : "ditambahkan"}.`);
+      setIsEntryOpen(false);
+      setEditingCategory(null);
+    } catch (error) {
+      setEntryError(getErrorMessage(error));
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function deleteCategory(category: CategoryItem) {
+    if (category.origin !== "Kustom") return;
+    setDeletingId(category.id);
+    setLoadError("");
+    try {
+      const response = await fetch(`/api/user/categories/${encodeURIComponent(category.id)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        const message =
+          typeof payload === "object" &&
+          payload !== null &&
+          "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : `Gagal menghapus kategori (HTTP ${response.status}).`;
+        throw new Error(message);
+      }
+      setCategories((current) => current.filter((item) => item.id !== category.id));
+      setNotice(`Kategori "${category.name}" berhasil dihapus.`);
+    } catch (error) {
+      setLoadError(getErrorMessage(error));
+    } finally {
+      setDeletingId("");
+    }
   }
 
   const filterOptions: { key: CategoryFilter; label: string; count: number }[] = [
@@ -203,11 +361,12 @@ export function CategoryView() {
               </button>
             </div>
           )}
-          {storageError && (
+          {loadError && (
             <p className="rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
-              {storageError}
+              {loadError}
             </p>
           )}
+          {isLoading && <p className="text-xs text-[#73766e]" role="status">Memuat kategori...</p>}
 
           <section aria-label="Ringkasan kategori" className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">
             <article className="hidden min-h-[145px] flex-col justify-between rounded-[22px] bg-[#191a18] p-5 text-white xl:flex">
@@ -223,14 +382,14 @@ export function CategoryView() {
             <SummaryCard
               label="Pengeluaran"
               count={expenseCategories.length}
-              detail="24 transaksi Des 2026"
+              detail={`${expenseCategories.reduce((total, category) => total + category.transactionCount, 0)} transaksi`}
               icon="arrow-up-right"
               color="expense"
             />
             <SummaryCard
               label="Pemasukan"
               count={incomeCategories.length}
-              detail="8 transaksi Des 2026"
+              detail={`${incomeCategories.reduce((total, category) => total + category.transactionCount, 0)} transaksi`}
               icon="arrow-down-left"
               color="income"
             />
@@ -241,7 +400,7 @@ export function CategoryView() {
               </div>
               <div className="min-w-0">
                 <p className="truncate text-base font-semibold">{mostActive?.name ?? "Belum ada kategori"}</p>
-                <p className="mt-1 text-xs text-[#73766e]">{mostActive?.transactionCount ?? 0}x dicatat bulan ini</p>
+                <p className="mt-1 text-xs text-[#73766e]">{mostActive?.transactionCount ?? 0} transaksi tercatat</p>
               </div>
             </article>
           </section>
@@ -280,16 +439,22 @@ export function CategoryView() {
 
           <section aria-label="Daftar kategori" className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3">
             {filteredCategories.map((category) => (
-              <CategoryCard category={category} key={category.id} />
+              <CategoryCard
+                category={category}
+                deleting={deletingId === category.id}
+                key={category.id}
+                onDelete={() => void deleteCategory(category)}
+                onEdit={() => openEdit(category)}
+              />
             ))}
-            {filteredCategories.length === 0 && (
+            {filteredCategories.length === 0 && !isLoading && (
               <p className="col-span-full rounded-2xl border border-dashed border-[#d9d7d0] px-5 py-10 text-center text-sm text-[#73766e]">
                 Tidak ada kategori yang cocok dengan pencarian.
               </p>
             )}
           </section>
           <p className="text-center text-[10px] text-[#85877f]">
-            Kategori kustom tersimpan di browser dan tersedia pada form pemasukan serta pengeluaran.
+            Kategori kustom tersimpan di akun dan tersedia pada form pemasukan serta pengeluaran.
           </p>
         </main>
       </div>
@@ -312,7 +477,9 @@ export function CategoryView() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#73766e]">Kelola pos</p>
-                <h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]" id="category-form-title">Tambah kategori</h2>
+                <h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]" id="category-form-title">
+                  {editingCategory ? "Ubah kategori" : "Tambah kategori"}
+                </h2>
                 <p className="mt-1 text-xs text-[#73766e]">Kategori kustom dapat dipilih saat mencatat transaksi.</p>
               </div>
               <button
@@ -325,7 +492,7 @@ export function CategoryView() {
               </button>
             </div>
 
-            <form className="mt-6 space-y-5" onSubmit={addCategory}>
+            <form className="mt-6 space-y-5" onSubmit={saveCategory}>
               <fieldset>
                 <legend className="mb-2 text-xs font-semibold">Tipe kategori</legend>
                 <div className="grid grid-cols-2 gap-2">
@@ -336,6 +503,7 @@ export function CategoryView() {
                         ? "border-[#ba1a1a] bg-[#fff0ee] text-[#8f1d18]"
                         : "border-[#dedcd4] bg-white text-[#73766e]"
                     }`}
+                    disabled={Boolean(editingCategory)}
                     onClick={() => setEntryType("expense")}
                     type="button"
                   >
@@ -348,6 +516,7 @@ export function CategoryView() {
                         ? "border-[#176b4a] bg-[#edf6ef] text-[#24543a]"
                         : "border-[#dedcd4] bg-white text-[#73766e]"
                     }`}
+                    disabled={Boolean(editingCategory)}
                     onClick={() => setEntryType("income")}
                     type="button"
                   >
@@ -363,6 +532,8 @@ export function CategoryView() {
                   className="h-12 w-full rounded-xl border border-[#dedcd4] bg-white px-4 text-sm outline-none transition focus:border-[#191a18]"
                   onChange={(event) => setEntryName(event.target.value)}
                   placeholder="Contoh: Kopi dan jajan"
+                  maxLength={80}
+                  required
                   value={entryName}
                 />
               </label>
@@ -391,15 +562,16 @@ export function CategoryView() {
 
               {entryError && <p className="text-xs text-[#b23c31]" role="alert">{entryError}</p>}
               <button
-                className="h-12 w-full rounded-full bg-[#191a18] text-sm font-semibold text-white transition hover:bg-[#343630]"
+                className="h-12 w-full rounded-full bg-[#191a18] text-sm font-semibold text-white transition hover:bg-[#343630] disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={isSaving}
                 type="submit"
               >
-                Simpan kategori
+                {isSaving ? "Menyimpan..." : editingCategory ? "Simpan perubahan" : "Simpan kategori"}
               </button>
             </form>
 
             <p className="mt-5 text-[10px] leading-5 text-[#85877f]">
-              Kategori tersimpan lokal dan akan muncul pada form pemasukan atau pengeluaran berikutnya.
+              Nama kategori yang diubah juga diperbarui pada transaksi terdahulu. Kategori yang sudah dipakai tidak dapat dihapus.
             </p>
           </section>
         </div>
@@ -436,7 +608,17 @@ function SummaryCard({
   );
 }
 
-function CategoryCard({ category }: { category: CategoryItem }) {
+function CategoryCard({
+  category,
+  onEdit,
+  onDelete,
+  deleting,
+}: {
+  category: CategoryItem;
+  onEdit: () => void;
+  onDelete: () => void;
+  deleting: boolean;
+}) {
   const isIncome = category.type === "income";
   const iconTone = isIncome
     ? "bg-[#dff4e5] text-[#176b4a]"
@@ -468,6 +650,27 @@ function CategoryCard({ category }: { category: CategoryItem }) {
         <span className="text-[10px] text-[#73766e] sm:text-xs">{category.transactionCount} transaksi</span>
         <span className={`text-xs font-semibold tabular-nums sm:text-sm ${amountTone}`}>{formatMoney(category.totalAmount)}</span>
       </div>
+      {category.origin === "Kustom" && (
+        <div className="mt-3 flex justify-end gap-2">
+          <button
+            className="rounded-full border border-[#dedcd4] px-3 py-1.5 text-[11px] font-medium text-[#555952] transition hover:bg-[#f7f5f1]"
+            onClick={onEdit}
+            type="button"
+          >
+            Ubah
+          </button>
+          <button
+            className="rounded-full border border-[#ecc9c5] px-3 py-1.5 text-[11px] font-medium text-[#8f1d18] transition hover:bg-[#fff0ee] disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={deleting}
+            onClick={() => {
+              if (window.confirm(`Hapus kategori "${category.name}"?`)) onDelete();
+            }}
+            type="button"
+          >
+            {deleting ? "Menghapus..." : "Hapus"}
+          </button>
+        </div>
+      )}
     </article>
   );
 }

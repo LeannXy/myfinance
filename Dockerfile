@@ -37,7 +37,7 @@ ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json prisma.config.ts ./
 COPY prisma ./prisma
-CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]
+CMD ["sh", "-c", "npm install --no-save --package-lock=false @prisma/migrate@7.10.1 && exec ./node_modules/.bin/prisma migrate deploy"]
 
 FROM base AS runner
 ENV NODE_ENV=production

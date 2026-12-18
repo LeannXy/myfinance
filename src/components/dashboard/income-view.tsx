@@ -3,11 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
 import { Icon } from "@/components/ui/icon";
-import {
-  customCategoriesChangedEvent,
-  readCustomCategories,
-  type CustomCategory,
-} from "@/lib/custom-categories";
+import { useTransactionCategories } from "@/components/dashboard/use-transaction-categories";
 
 type IncomeRecord = {
   id: string;
@@ -17,23 +13,55 @@ type IncomeRecord = {
   amount: number;
 };
 
-const initialRecords: IncomeRecord[] = [
-  { id: "jul-salary", date: "2026-07-01", description: "Gaji bulanan", category: "Gaji", amount: 12_500_000 },
-  { id: "jul-project", date: "2026-07-18", description: "Proyek ilustrasi", category: "Proyek lepas", amount: 700_000 },
-  { id: "aug-salary", date: "2026-08-01", description: "Gaji bulanan", category: "Gaji", amount: 14_000_000 },
-  { id: "aug-project", date: "2026-08-20", description: "Proyek desain", category: "Proyek lepas", amount: 1_400_000 },
-  { id: "sep-salary", date: "2026-09-01", description: "Gaji bulanan", category: "Gaji", amount: 12_800_000 },
-  { id: "sep-project", date: "2026-09-15", description: "Proyek desain", category: "Proyek lepas", amount: 1_000_000 },
-  { id: "oct-salary", date: "2026-10-01", description: "Gaji bulanan", category: "Gaji", amount: 14_000_000 },
-  { id: "oct-project", date: "2026-10-17", description: "Proyek landing page", category: "Proyek lepas", amount: 1_800_000 },
-  { id: "nov-salary", date: "2026-11-01", description: "Gaji bulanan", category: "Gaji", amount: 14_200_000 },
-  { id: "nov-project", date: "2026-11-12", description: "Proyek branding", category: "Proyek lepas", amount: 2_000_000 },
-  { id: "dec-salary", date: "2026-12-01", description: "Gaji bulanan", category: "Gaji", amount: 15_000_000 },
-  { id: "dec-project", date: "2026-12-13", description: "Pembayaran proyek desain web", category: "Proyek lepas", amount: 2_800_000 },
-  { id: "dec-investment", date: "2026-12-08", description: "Dividen reksadana pasar uang", category: "Investasi", amount: 700_000 },
-];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const categories = ["Semua", "Gaji", "Proyek lepas", "Investasi", "Bonus", "Lainnya"];
+function parseIncomeRecord(value: unknown): IncomeRecord {
+  if (!isRecord(value)) {
+    throw new Error("Respons pemasukan dari server tidak valid.");
+  }
+
+  const amount = Number(value.amount);
+  if (
+    typeof value.id !== "string" ||
+    typeof value.date !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value.date) ||
+    typeof value.description !== "string" ||
+    typeof value.category !== "string" ||
+    !Number.isFinite(amount) ||
+    amount <= 0
+  ) {
+    throw new Error("Respons pemasukan dari server tidak valid.");
+  }
+
+  return {
+    id: value.id,
+    date: value.date,
+    description: value.description,
+    category: value.category,
+    amount,
+  };
+}
+
+function parseIncomeRecords(value: unknown): IncomeRecord[] {
+  if (!isRecord(value) || !Array.isArray(value.records)) {
+    throw new Error("Respons pemasukan dari server tidak valid.");
+  }
+  return value.records.map(parseIncomeRecord);
+}
+
+async function getApiError(response: Response, fallback: string) {
+  try {
+    const payload: unknown = await response.json();
+    if (isRecord(payload) && typeof payload.error === "string") {
+      return payload.error;
+    }
+  } catch {
+    // Use the status-based message below when the response has no JSON body.
+  }
+  return `${fallback} (HTTP ${response.status}).`;
+}
 
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat("id-ID", {
@@ -82,50 +110,54 @@ function getCategoryColor(category: string) {
 }
 
 export function IncomeView() {
-  const [records, setRecords] = useState(initialRecords);
-  const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
-  const [categoryStorageError, setCategoryStorageError] = useState("");
-  const [period, setPeriod] = useState("2026-12");
+  const [records, setRecords] = useState<IncomeRecord[]>([]);
+  const [period, setPeriod] = useState(() => getToday().slice(0, 7));
   const [categoryFilter, setCategoryFilter] = useState("Semua");
   const [search, setSearch] = useState("");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
   const [entryError, setEntryError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const { categories: availableCategories, error: categoryStorageError } =
+    useTransactionCategories("income");
 
   useEffect(() => {
-    function syncCategories() {
+    let active = true;
+
+    async function loadIncome() {
       try {
-        setCustomCategories(readCustomCategories());
-        setCategoryStorageError("");
+        const response = await fetch("/api/user/income", { cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(await getApiError(response, "Gagal memuat pemasukan"));
+        }
+        const loadedRecords = parseIncomeRecords(await response.json());
+        if (active) {
+          setRecords(loadedRecords);
+          setLoadError("");
+        }
       } catch (error) {
-        setCategoryStorageError(error instanceof Error ? error.message : "Gagal memuat kategori kustom.");
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : "Gagal memuat pemasukan.");
+        }
+      } finally {
+        if (active) setIsLoading(false);
       }
     }
 
-    syncCategories();
-    window.addEventListener("storage", syncCategories);
-    window.addEventListener(customCategoriesChangedEvent, syncCategories);
+    void loadIncome();
     return () => {
-      window.removeEventListener("storage", syncCategories);
-      window.removeEventListener(customCategoriesChangedEvent, syncCategories);
+      active = false;
     };
   }, []);
 
-  const availableCategories = useMemo(
-    () => [
-      ...new Set([
-        ...categories.slice(1),
-        ...customCategories.filter((category) => category.type === "income").map((category) => category.name),
-      ]),
-    ],
-    [customCategories],
-  );
   const filterCategories = ["Semua", ...availableCategories];
 
   const periods = useMemo(() => {
-    const values = new Set(records.map((record) => record.date.slice(0, 7)));
+    const values = new Set([period, ...records.map((record) => record.date.slice(0, 7))]);
     return [...values].sort((a, b) => b.localeCompare(a));
-  }, [records]);
+  }, [period, records]);
 
   const periodRecords = useMemo(
     () =>
@@ -173,33 +205,52 @@ export function IncomeView() {
   const maxTrend = Math.max(...trendData.map((item) => item.amount), 1);
   const maxCategory = Math.max(...categoryTotals.map(([, amount]) => amount), 1);
 
-  function addIncome(event: FormEvent<HTMLFormElement>) {
+  async function addIncome(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
     const description = String(formData.get("description") ?? "").trim();
-    const amount = Number(formData.get("amount"));
+    const amount = String(formData.get("amount") ?? "").trim();
     const category = String(formData.get("category") ?? "");
     const date = String(formData.get("date") ?? "");
 
-    if (!description || !Number.isFinite(amount) || amount <= 0 || !category || !date) {
+    if (!description || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !category || !date) {
       setEntryError("Lengkapi semua kolom dan masukkan nominal yang valid.");
       return;
     }
 
-    setRecords((current) =>
-      [
-        { id: crypto.randomUUID(), date, description, category, amount },
-        ...current,
-      ].sort((a, b) => b.date.localeCompare(a.date)),
-    );
-    setPeriod(date.slice(0, 7));
-    setCategoryFilter("Semua");
-    setSearch("");
+    setIsSaving(true);
     setEntryError("");
-    setNotice("Pemasukan berhasil dicatat.");
-    setIsEntryOpen(false);
-    form.reset();
+    try {
+      const response = await fetch("/api/user/income", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ description, amount, category, date }),
+      });
+      if (!response.ok) {
+        throw new Error(await getApiError(response, "Gagal menyimpan pemasukan"));
+      }
+
+      const payload: unknown = await response.json();
+      const record = isRecord(payload) ? parseIncomeRecord(payload.record) : null;
+      if (!record) {
+        throw new Error("Respons penyimpanan pemasukan dari server tidak valid.");
+      }
+
+      setRecords((current) =>
+        [record, ...current].sort((a, b) => b.date.localeCompare(a.date)),
+      );
+      setPeriod(record.date.slice(0, 7));
+      setCategoryFilter("Semua");
+      setSearch("");
+      setNotice("Pemasukan berhasil disimpan.");
+      setIsEntryOpen(false);
+      form.reset();
+    } catch (error) {
+      setEntryError(error instanceof Error ? error.message : "Gagal menyimpan pemasukan.");
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   function openEntry() {
@@ -259,6 +310,12 @@ export function IncomeView() {
               </button>
             </div>
           )}
+          {loadError && (
+            <p className="rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
+              {loadError}
+            </p>
+          )}
+          {isLoading && <p className="text-xs text-[#73766e]" role="status">Memuat pemasukan...</p>}
           {categoryStorageError && (
             <p className="rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
               {categoryStorageError}
@@ -286,7 +343,7 @@ export function IncomeView() {
             <StatCard
               label="Sumber utama"
               value={formatMoney(mainSource?.[1] ?? 0)}
-              detail={mainSource?.[0] ?? "Belum ada pemasukan"}
+              detail={mainSource?.[0] ?? (isLoading ? "Memuat data..." : "Belum ada pemasukan")}
               icon="wallet"
             />
             <StatCard
@@ -444,7 +501,11 @@ export function IncomeView() {
                   ))}
                 </tbody>
               </table>
-              {visibleRecords.length === 0 && <EmptyState message="Tidak ada pemasukan yang cocok dengan pencarian atau filter." />}
+              {visibleRecords.length === 0 && (
+                <EmptyState
+                  message={isLoading ? "Memuat pemasukan..." : "Tidak ada pemasukan yang cocok dengan pencarian atau filter."}
+                />
+              )}
             </div>
 
             <div className="divide-y divide-[#f0efe9] sm:hidden">
@@ -465,11 +526,15 @@ export function IncomeView() {
                   <p className="shrink-0 text-right text-xs font-semibold text-[#176b4a]">+{formatMoney(record.amount)}</p>
                 </article>
               ))}
-              {visibleRecords.length === 0 && <EmptyState message="Tidak ada pemasukan yang cocok dengan pencarian atau filter." />}
+              {visibleRecords.length === 0 && (
+                <EmptyState
+                  message={isLoading ? "Memuat pemasukan..." : "Tidak ada pemasukan yang cocok dengan pencarian atau filter."}
+                />
+              )}
             </div>
           </section>
 
-          <p className="text-center text-[10px] text-[#85877f]">Prototipe · data contoh dan catatan hanya tersedia selama halaman aktif</p>
+          <p className="text-center text-[10px] text-[#85877f]">Pemasukan tersimpan di ruang kerja pribadi Anda.</p>
         </main>
       </div>
 
@@ -492,7 +557,7 @@ export function IncomeView() {
               <div>
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#73766e]">Catatan baru</p>
                 <h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]" id="income-form-title">Catat pemasukan</h2>
-                <p className="mt-1 text-xs text-[#73766e]">Tambahkan uang masuk ke catatan keuanganmu.</p>
+                <p className="mt-1 text-xs text-[#73766e]">Tambahkan pemasukan ke ruang kerja pribadi Anda.</p>
               </div>
               <button
                 aria-label="Tutup form"
@@ -525,6 +590,7 @@ export function IncomeView() {
                     name="amount"
                     placeholder="0"
                     required
+                    step="0.01"
                     type="number"
                   />
                 </div>
@@ -554,13 +620,14 @@ export function IncomeView() {
               </div>
               {entryError && <p className="text-xs text-[#b23c31]" role="alert">{entryError}</p>}
               <button
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#191a18] text-sm font-semibold text-white transition hover:bg-[#343630]"
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#191a18] text-sm font-semibold text-white transition hover:bg-[#343630] disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={isSaving}
                 type="submit"
               >
-                <Icon className="size-4" name="check" />
-                Simpan pemasukan
+                {!isSaving && <Icon className="size-4" name="check" />}
+                {isSaving ? "Menyimpan..." : "Simpan pemasukan"}
               </button>
-              <p className="text-center text-[10px] text-[#85877f]">Catatan hanya tersedia selama halaman ini aktif.</p>
+              <p className="text-center text-[10px] text-[#85877f]">Data tersimpan di akun OTW Anda.</p>
             </form>
           </section>
         </div>
