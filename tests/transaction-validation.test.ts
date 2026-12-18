@@ -37,4 +37,73 @@ describe("parseTransactionInput", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("accepts a correctly signed optional PNG proof", () => {
+      expect(
+        parseTransactionInput({
+          description: "Belanja",
+          amount: "25000",
+          category: "Makan & kebutuhan",
+          date: "2026-12-17",
+          proof: {
+            fileName: "struk.png",
+            imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+          },
+        }),
+      ).toEqual({
+        success: true,
+        data: {
+          description: "Belanja",
+          amount: "25000",
+          category: "Makan & kebutuhan",
+          date: "2026-12-17",
+          proof: {
+            fileName: "struk.png",
+            mimeType: "image/png",
+            base64: "iVBORw0KGgo=",
+          },
+        },
+      });
+  });
+
+  it.each([
+      {
+        fileName: "struk.png",
+        imageDataUrl: "data:image/png;base64,Zm9v",
+      },
+      {
+        fileName: "struk.gif",
+        imageDataUrl: "data:image/gif;base64,R0lGODlh",
+      },
+      {
+        fileName: "struk.png",
+        imageDataUrl: "data:image/png;base64,%",
+      },
+  ])("rejects an invalid transaction proof", (proof) => {
+      expect(
+        parseTransactionInput({
+          description: "Belanja",
+          amount: "25000",
+          category: "Makan & kebutuhan",
+          date: "2026-12-17",
+          proof,
+        }).success,
+      ).toBe(false);
+  });
+
+  it("rejects a proof larger than 5 MB", () => {
+      const bytes = Buffer.alloc(5 * 1024 * 1024 + 1);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+      const imageDataUrl = `data:image/png;base64,${bytes.toString("base64")}`;
+
+      expect(
+        parseTransactionInput({
+          description: "Belanja",
+          amount: "25000",
+          category: "Makan & kebutuhan",
+          date: "2026-12-17",
+          proof: { fileName: "struk.png", imageDataUrl },
+        }).success,
+      ).toBe(false);
+  });
 });

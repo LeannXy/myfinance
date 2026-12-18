@@ -19,14 +19,14 @@ Referensi `stitch_next.js_finance_dashboard_platform` memuat rancangan dashboard
 - Audit event untuk autentikasi dan perubahan data penting.
 - Pengujian, container aplikasi/database, dan reverse proxy Nginx.
 
-### Prototipe kas bersama yang diminta
+### Kas bersama
 
 - Dari dashboard pengguna, pengguna dapat membuka kas bersama, membuat grup, atau bergabung memakai kode.
 - Pembuat grup menjadi admin/pemilik dan dapat membagikan kode undangan.
 - Anggota dapat melihat detail catatan dan mengirim pemasukan/pengeluaran untuk konfirmasi admin.
 - Admin dapat mengakses pengaturan grup serta menyetujui/menolak pengajuan; transaksi pending belum memengaruhi saldo.
 
-Alur di atas hanya diimplementasikan pada prototipe UI dengan state lokal. Autentikasi, validasi kode di server, penyimpanan persisten, dan kontrol akses backend belum tersedia.
+Fitur ini menggunakan PostgreSQL melalui Prisma. Kode undangan, anggota, pengaturan, rekening, QRIS, transaksi beserta bukti, keputusan admin, dan audit event dipersistensikan. Semua endpoint memeriksa sesi dan keanggotaan server-side; hanya pemilik/admin yang dapat mengubah pengaturan atau memutuskan transaksi. Kode undangan tidak ditampilkan kepada anggota biasa.
 
 ### Fitur perluasan (di luar prototipe saat ini)
 
@@ -45,10 +45,10 @@ Admin platform hanya mengelola akun dan metadata audit; tidak mendapat akses ke 
 | Pemilik ruang pribadi (`OWNER`) | Mengelola transaksi, kategori, dan pengaturan ruang pribadinya |
 | Pemilik/admin grup (`OWNER`/`ADMIN`) | Mengelola pengaturan/kode grup dan mengonfirmasi catatan anggota |
 | Anggota (`MEMBER`) | Melihat detail dan mengirim catatan grup yang menunggu konfirmasi admin |
-| Pembaca (`VIEWER`) | Jika kas bersama disetujui: hanya membaca ruang grup |
+| Pembaca (`VIEWER`) | Membaca ruang grup tanpa membuat catatan atau mengubah pengaturan |
 | Admin platform (`PLATFORM_ADMIN`) | Mengelola akun dan operasional; tidak otomatis mendapat akses ke isi transaksi finansial |
 
-Untuk dashboard pribadi, setiap akun memiliki ruang pribadi dan operasi diperiksa terhadap pemiliknya. Prototipe kas bersama menampilkan hak admin/anggota; implementasi backend tetap harus memeriksa keanggotaan dan peran pada server. Hak admin platform terpisah dari hak membaca data finansial pengguna.
+Untuk dashboard pribadi, setiap akun memiliki ruang pribadi dan operasi diperiksa terhadap pemiliknya. API kas bersama memeriksa keanggotaan serta peran pada server; hak admin platform terpisah dari hak membaca data finansial pengguna.
 
 ### 2.2 Kebutuhan fungsional
 
@@ -140,14 +140,28 @@ Dashboard dapat dirender di server untuk menghindari pengiriman data finansial y
 | `GET/PATCH/DELETE /api/v1/transactions/:id` | Baca/ubah/hapus transaksi dengan pemeriksaan scope |
 | `GET/POST /api/v1/categories` | Daftar dan buat kategori |
 | `GET /api/v1/dashboard/summary?from=...&to=...` | Ringkasan arus kas periode |
+| `GET /api/user/dashboard/summary?period=YYYY-MM` | Ringkasan workspace pribadi, tren enam bulan, kategori, dan transaksi terbaru |
+| `GET/POST /api/user/income`, `/api/user/expense` | Daftar dan catat transaksi pribadi; bukti JPEG/PNG/WebP opsional (maks. 5 MB) |
+| `GET/PATCH /api/user/income/:id`, `/api/user/expense/:id` | Lihat detail dan ubah transaksi dalam workspace pribadi |
+| `GET /api/user/income/export?period=YYYY-MM`, `/api/user/expense/export?period=YYYY-MM` | Mengunduh transaksi bulanan sebagai workbook `.xlsx` |
+| `GET/POST /api/user/groups` | Daftar grup yang diikuti dan membuat grup dengan kode undangan |
+| `GET /api/user/groups/preview?code=...` | Memvalidasi kode dan memberi pratinjau tanpa membuka daftar anggota |
+| `POST /api/user/groups/join` | Bergabung sebagai anggota dengan kode yang valid |
+| `GET/PATCH /api/user/groups/:groupId` | Membaca grup anggota atau mengubah pengaturan sebagai admin |
+| `POST /api/user/groups/:groupId/invitation-code` | Mereset kode undangan sebagai admin; kode sebelumnya langsung tidak berlaku |
+| `DELETE /api/user/groups/:groupId/members/:userId` | Mengeluarkan anggota sebagai admin grup |
+| `GET /api/user/groups/:groupId/export` | Mengunduh riwayat kas grup sebagai workbook `.xlsx` |
+| `POST /api/user/groups/:groupId/transactions` | Membuat catatan; pengajuan anggota berstatus pending |
+| `PATCH /api/user/groups/:groupId/transactions/:transactionId` | Menyetujui/menolak transaksi pending sebagai admin |
+| `POST /api/cron/group-reminders` | Worker internal memproses pengingat jatuh tempo; memerlukan `GROUP_REMINDER_CRON_SECRET` |
 
 Implementasi kategori pribadi saat ini tersedia melalui `GET/POST /api/user/categories` dan `PATCH/DELETE /api/user/categories/:id`. Kategori bawaan dipasok aplikasi; kategori kustom terikat workspace dan hanya dapat dihapus jika belum dipakai transaksi.
 
-Endpoint grup dan admin ditambahkan hanya setelah scope dan aturan perannya disetujui.
+Endpoint Kas Bersama di atas memvalidasi payload, memeriksa origin untuk mutasi, dan membatasi respons pada anggota grup. Admin grup dapat mengatur jadwal iuran, rekening, QRIS, kode undangan, dan keanggotaan; anggota dapat melihat instruksi pembayaran dan mengekspor riwayat. Belum tersedia konsol admin platform atau API untuk mengubah peran anggota.
 
 ## 4. Model data konseptual dan ERD
 
-Model menggunakan `Workspace` sebagai batas otorisasi bersama. Setiap pengguna mendapat workspace pribadi; grup (jika masuk scope) menggunakan workspace bertipe `GROUP`. Transaksi dan kategori selalu terikat ke workspace, sehingga query dapat dibatasi dengan satu kunci scope.
+Model menggunakan `Workspace` sebagai batas otorisasi bersama. Setiap pengguna mendapat workspace pribadi; kas bersama menggunakan workspace bertipe `GROUP`, dengan kode undangan dan konfigurasi pada workspace. Transaksi serta rekening terikat ke workspace. Keputusan transaksi memiliki status dan metadata reviewer.
 
 ```mermaid
 erDiagram
@@ -161,10 +175,11 @@ erDiagram
     USER ||--o{ TRANSACTION : creates
     USER o|--o{ TRANSACTION : reviews
     CATEGORY o|--o{ TRANSACTION : classifies
-    WORKSPACE ||--o{ GROUP_INVITATION : invites
-    USER o|--o{ GROUP_INVITATION : issues
+    WORKSPACE ||--o{ BANK_ACCOUNT : stores
+    WORKSPACE ||--o{ GROUP_REMINDER_DELIVERY : tracks
     USER o|--o{ AUDIT_EVENT : triggers
     WORKSPACE o|--o{ AUDIT_EVENT : scopes
+    USER ||--o{ GROUP_REMINDER_DELIVERY : receives
 
     USER {
         string id PK
@@ -201,6 +216,10 @@ erDiagram
         string name
         string type
         string currency
+        string invitationCode UK
+        decimal monthlyTarget
+        json billingSchedule
+        bytes qrisImage
         datetime createdAt
     }
     WORKSPACE_MEMBER {
@@ -220,25 +239,34 @@ erDiagram
         uuid id PK
         uuid workspaceId FK
         uuid createdByUserId FK
-        uuid categoryId FK
         string type
         decimal amount
         date occurredOn
         string description
-        string status
+        string reviewStatus
+        string paymentMethod
+        string note
+        bytes proofData
         uuid reviewedByUserId FK
         datetime reviewedAt
         datetime createdAt
         datetime updatedAt
     }
-    GROUP_INVITATION {
+    BANK_ACCOUNT {
         uuid id PK
         uuid workspaceId FK
-        uuid invitedByUserId FK
-        string email
-        string tokenHash UK
-        datetime expiresAt
-        datetime acceptedAt
+        string bankName
+        string accountNumber
+        string accountHolder
+    }
+    GROUP_REMINDER_DELIVERY {
+        uuid id PK
+        uuid workspaceId FK
+        string userId FK
+        date dueOn
+        string status
+        datetime attemptedAt
+        datetime sentAt
     }
     AUDIT_EVENT {
         uuid id PK
@@ -253,7 +281,7 @@ erDiagram
     }
 ```
 
-Entitas dan relasi grup adalah rancangan fase lanjutan; diagram menunjukkan arah desain yang dapat dikembangkan, bukan migrasi yang sudah dibuat. Implementasi MVP dapat menunda tabel undangan grup. Relasi transaksi-kategori harus memastikan kategori berasal dari workspace yang sama, melalui pemeriksaan domain dan constraint database yang sesuai. Nominal diserialisasi sebagai string desimal pada batas API untuk menghindari kehilangan presisi.
+Diagram merangkum model yang telah dimigrasikan dan beberapa entitas umum aplikasi. Kode undangan disimpan unik pada workspace; undangan berbasis email dan pengubahan peran anggota belum tersedia. Catatan pengiriman pengingat unik per grup, anggota, dan tanggal jatuh tempo agar pengiriman sukses tidak terduplikasi, sementara kegagalan dapat dicoba ulang. Nominal disimpan sebagai `Decimal`, dan API grup membatasi input nominal ke presisi dua angka desimal.
 
 ## 5. Struktur direktori yang diusulkan
 
@@ -308,15 +336,15 @@ Folder hanya dibuat ketika fitur terkait memasuki tahap implementasi. Use case t
 | 3. Authentication/RBAC | Registrasi, verifikasi email, sesi aman, workspace pribadi, kebijakan akses | Unit test domain dan integration test isolasi antar-user |
 | 4. Transaksi, kategori, audit | REST API tervalidasi, operasi CRUD, audit event untuk perubahan penting | Uji validasi, otorisasi, audit, batas tanggal, dan presisi nominal |
 | 5. Dashboard | Agregasi dan UI desktop/mobile sesuai referensi | Uji agregasi pada dataset terkontrol dan pemeriksaan responsif |
-| 6. Prototipe kas bersama | Buat/join kode, pengaturan admin, detail dan konfirmasi catatan anggota | Uji browser untuk role admin/member, saldo approved-only, dan tampilan responsif |
+| 6. Kas bersama | Grup persisten, join dengan kode, pengaturan admin, transaksi dan persetujuan | Unit/integration test validasi, isolasi, role, dan saldo approved-only; uji browser responsif tersisa |
 | 7. Deployment dan hardening | Dockerfile, Compose, Nginx, logging, backup/deployment docs | Build image, smoke test layanan, konfigurasi secret, dan checklist keamanan |
-| 8. Backend kas bersama dan admin | Persistensi grup, invitation, transaksi pending, audit persetujuan, konsol admin platform | Integration test isolasi, kedaluwarsa kode, izin admin, dan agregasi saldo |
+| 8. Konsol admin platform | Pengelolaan akun dan peninjauan audit lintas-operasional | Tetap menjadi tahap lanjutan; admin platform tidak mendapat akses isi transaksi |
 
 Setiap tahap harus menjalankan pengujian yang relevan dan memperbaiki kegagalan sebelum tahap berikutnya. Belum ada hasil test atau deployment yang diklaim pada tahap analisis ini.
 
 ## 7. Keputusan scope yang dikonfirmasi
 
-1. **MVP:** dashboard pribadi dahulu; kas bersama dan konsol admin menjadi fase lanjutan.
+1. **Perluasan scope:** fitur kas bersama diminta setelah MVP pribadi dan sekarang telah diimplementasikan; konsol admin tetap tahap lanjutan.
 2. **Privasi admin:** admin platform hanya dapat mengelola akun dan metadata audit; tidak dapat membaca transaksi finansial pengguna.
 3. **Autentikasi:** Better Auth + Prisma/PostgreSQL; email OTP memakai SMTP generik dan Mailpit untuk pengembangan lokal. OTP 6 digit berlaku 10 menit dan maksimal lima percobaan.
 
@@ -324,6 +352,6 @@ Setiap tahap harus menjalankan pengujian yang relevan dan memperbaiki kegagalan 
 
 - Registrasi, verifikasi OTP, login, logout, dan sesi sudah memakai Better Auth serta PostgreSQL/Prisma.
 - Password dikelola dan di-hash oleh Better Auth; nilai OTP disimpan sebagai HMAC keyed digest. Akun mendapatkan workspace pribadi dengan peran `OWNER`.
-- Dashboard pengguna dialihkan ke login jika sesi tidak valid. Pencatatan dan daftar pemasukan serta pengeluaran dipersistensikan pada workspace pribadi melalui API yang memeriksa sesi aktif, mode maintenance, origin request, dan scope workspace; nominal disimpan sebagai `Decimal`. Kategori kustom juga disimpan per workspace melalui API terautentikasi; perubahan nama memperbarui label kategori pada transaksi terkait, sementara penghapusan ditolak jika kategori masih digunakan. Data transaksi dan kategori kustom pribadi tersedia pada ekspor akun. Kas bersama serta halaman admin masih memiliki bagian prototipe yang belum tersimpan atau belum seluruhnya dilindungi sebagai fitur RBAC server.
-- Compose menjalankan Mailpit, aplikasi Next.js non-root, migrasi Prisma, dan Nginx reverse proxy; PostgreSQL development menggunakan server Windows melalui Docker Desktop. Backup manual memakai custom archive PostgreSQL yang divalidasi dan disimpan di direktori lokal yang diabaikan Git. Backup terjadwal, penyimpanan off-site, PostgreSQL produksi, SMTP produksi, dan terminasi TLS tetap harus dikonfigurasi operator deployment.
+- Dashboard pengguna dialihkan ke login jika sesi tidak valid. Pencatatan dan daftar pemasukan serta pengeluaran dipersistensikan pada workspace pribadi melalui API yang memeriksa sesi aktif, mode maintenance, origin request, dan scope workspace; nominal disimpan sebagai `Decimal`. Kategori kustom juga disimpan per workspace melalui API terautentikasi. Kas bersama kini memakai workspace grup dengan kode unik, keanggotaan berbasis akun, pengaturan admin, rekening/QRIS, transaksi pending, persetujuan yang tercatat, dan audit event. Pengajuan anggota memerlukan bukti gambar JPG/PNG/WEBP (maksimal 5 MB); transaksi pending/ditolak tidak ikut saldo.
+- Compose menjalankan Mailpit, aplikasi Next.js non-root, migrasi Prisma, worker pengingat grup, dan Nginx reverse proxy; worker memanggil endpoint internal setiap 15 menit dengan `GROUP_REMINDER_CRON_SECRET`. Jadwal dievaluasi menurut `Asia/Jakarta`, sedangkan pembayaran dihitung dari pemasukan grup yang sudah disetujui dalam bulan berjalan. Backup manual memakai custom archive PostgreSQL yang divalidasi dan disimpan di direktori lokal yang diabaikan Git. Backup terjadwal, penyimpanan off-site, PostgreSQL produksi, SMTP produksi, dan terminasi TLS tetap harus dikonfigurasi operator deployment.
 - Workflow GitHub Actions menjalankan lint, unit/integration test, build aplikasi/image; image hanya diterbitkan ke GHCR setelah verifikasi berhasil. Deployment ke host produksi belum diaktifkan karena target hosting belum ditentukan.

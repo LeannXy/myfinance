@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Image from "next/image";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
 import { Icon } from "@/components/ui/icon";
 import { useTransactionCategories } from "@/components/dashboard/use-transaction-categories";
+
+type TransactionProof = {
+  fileName: string;
+  mimeType: string;
+  imageDataUrl: string;
+};
 
 type ExpenseRecord = {
   id: string;
@@ -11,6 +18,9 @@ type ExpenseRecord = {
   description: string;
   category: string;
   amount: number;
+  hasProof: boolean;
+  proofFileName: string | null;
+  proof: TransactionProof | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,9 +40,30 @@ function parseExpenseRecord(value: unknown): ExpenseRecord {
     typeof value.description !== "string" ||
     typeof value.category !== "string" ||
     !Number.isFinite(amount) ||
-    amount <= 0
+    amount <= 0 ||
+    (value.hasProof !== undefined && typeof value.hasProof !== "boolean") ||
+    (value.proofFileName !== undefined &&
+      value.proofFileName !== null &&
+      typeof value.proofFileName !== "string")
   ) {
     throw new Error("Respons pengeluaran dari server tidak valid.");
+  }
+
+  let proof: TransactionProof | null = null;
+  if (value.proof !== undefined && value.proof !== null) {
+    if (
+      !isRecord(value.proof) ||
+      typeof value.proof.fileName !== "string" ||
+      typeof value.proof.mimeType !== "string" ||
+      typeof value.proof.imageDataUrl !== "string"
+    ) {
+      throw new Error("Respons foto bukti pengeluaran dari server tidak valid.");
+    }
+    proof = {
+      fileName: value.proof.fileName,
+      mimeType: value.proof.mimeType,
+      imageDataUrl: value.proof.imageDataUrl,
+    };
   }
 
   return {
@@ -41,6 +72,10 @@ function parseExpenseRecord(value: unknown): ExpenseRecord {
     description: value.description,
     category: value.category,
     amount,
+    hasProof: value.hasProof === true,
+    proofFileName:
+      typeof value.proofFileName === "string" ? value.proofFileName : null,
+    proof,
   };
 }
 
@@ -112,10 +147,23 @@ export function ExpenseView() {
   const [categoryFilter, setCategoryFilter] = useState("Semua");
   const [search, setSearch] = useState("");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<ExpenseRecord | null>(null);
+  const [detailRecord, setDetailRecord] = useState<ExpenseRecord | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isDetailLoading, setIsDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [selectedProof, setSelectedProof] = useState<{
+    fileName: string;
+    imageDataUrl: string;
+  } | null>(null);
+  const [removeProof, setRemoveProof] = useState(false);
+  const [isReadingProof, setIsReadingProof] = useState(false);
   const [entryError, setEntryError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [exportError, setExportError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [notice, setNotice] = useState("");
   const { categories: availableCategories, error: categoryStorageError } =
     useTransactionCategories("expense");
@@ -211,7 +259,7 @@ export function ExpenseView() {
         ? `${Math.abs(changePercentage)}% lebih hemat dari bulan sebelumnya`
         : `${changePercentage}% lebih tinggi dari bulan sebelumnya`;
 
-  async function addExpense(event: FormEvent<HTMLFormElement>) {
+  async function saveExpense(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
@@ -228,11 +276,25 @@ export function ExpenseView() {
     setIsSaving(true);
     setEntryError("");
     try {
-      const response = await fetch("/api/user/expense", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ description, amount, category, date }),
-      });
+      const proof = removeProof
+        ? null
+        : selectedProof
+          ? selectedProof
+          : undefined;
+      const response = await fetch(
+        editingRecord ? `/api/user/expense/${editingRecord.id}` : "/api/user/expense",
+        {
+          method: editingRecord ? "PATCH" : "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            description,
+            amount,
+            category,
+            date,
+            ...(proof === undefined ? {} : { proof }),
+          }),
+        },
+      );
       if (!response.ok) {
         throw new Error(await getApiError(response, "Gagal menyimpan pengeluaran"));
       }
@@ -243,14 +305,24 @@ export function ExpenseView() {
         throw new Error("Respons penyimpanan pengeluaran dari server tidak valid.");
       }
 
-      setRecords((current) =>
-        [record, ...current].sort((a, b) => b.date.localeCompare(a.date)),
-      );
+      setRecords((current) => {
+        const updatedRecords = editingRecord
+          ? current.map((item) => (item.id === record.id ? record : item))
+          : [...current, record];
+        return updatedRecords.sort((a, b) => b.date.localeCompare(a.date));
+      });
       setPeriod(record.date.slice(0, 7));
       setCategoryFilter("Semua");
       setSearch("");
-      setNotice("Pengeluaran berhasil disimpan.");
+      setNotice(
+        editingRecord
+          ? "Pengeluaran berhasil diperbarui."
+          : "Pengeluaran berhasil disimpan.",
+      );
       setIsEntryOpen(false);
+      setEditingRecord(null);
+      setSelectedProof(null);
+      setRemoveProof(false);
       form.reset();
     } catch (error) {
       setEntryError(error instanceof Error ? error.message : "Gagal menyimpan pengeluaran.");
@@ -261,7 +333,134 @@ export function ExpenseView() {
 
   function openEntry() {
     setEntryError("");
+    setEditingRecord(null);
+    setSelectedProof(null);
+    setRemoveProof(false);
     setIsEntryOpen(true);
+  }
+
+  function closeEntry() {
+    setIsEntryOpen(false);
+    setEditingRecord(null);
+    setSelectedProof(null);
+    setRemoveProof(false);
+    setEntryError("");
+  }
+
+  async function openDetails(record: ExpenseRecord) {
+    setDetailRecord(record);
+    setIsDetailOpen(true);
+    setIsDetailLoading(true);
+    setDetailError("");
+    try {
+      const response = await fetch(`/api/user/expense/${record.id}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error(await getApiError(response, "Gagal memuat detail pengeluaran"));
+      }
+      const payload: unknown = await response.json();
+      const loadedRecord = isRecord(payload)
+        ? parseExpenseRecord(payload.record)
+        : null;
+      if (!loadedRecord) {
+        throw new Error("Respons detail pengeluaran dari server tidak valid.");
+      }
+      setDetailRecord(loadedRecord);
+    } catch (error) {
+      setDetailError(
+        error instanceof Error ? error.message : "Gagal memuat detail pengeluaran.",
+      );
+    } finally {
+      setIsDetailLoading(false);
+    }
+  }
+
+  function closeDetails() {
+    setIsDetailOpen(false);
+    setDetailRecord(null);
+    setDetailError("");
+  }
+
+  function editDetails() {
+    if (!detailRecord) return;
+    setEditingRecord(detailRecord);
+    setEntryError("");
+    setSelectedProof(null);
+    setRemoveProof(false);
+    setIsDetailOpen(false);
+    setDetailRecord(null);
+    setIsEntryOpen(true);
+  }
+
+  function handleProofChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setSelectedProof(null);
+      setIsReadingProof(false);
+      setEntryError("Pilih foto berformat JPG, PNG, atau WebP.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setSelectedProof(null);
+      setIsReadingProof(false);
+      setEntryError("Ukuran foto maksimal 5 MB.");
+      event.target.value = "";
+      return;
+    }
+
+    setSelectedProof(null);
+    setRemoveProof(false);
+    setIsReadingProof(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setIsReadingProof(false);
+      if (typeof reader.result !== "string") {
+        setSelectedProof(null);
+        setEntryError("Gagal membaca foto yang dipilih.");
+        return;
+      }
+      setSelectedProof({ fileName: file.name, imageDataUrl: reader.result });
+      setRemoveProof(false);
+      setEntryError("");
+    };
+    reader.onerror = () => {
+      setIsReadingProof(false);
+      setSelectedProof(null);
+      setEntryError("Gagal membaca foto yang dipilih.");
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function exportExpense() {
+    setIsExporting(true);
+    setExportError("");
+    try {
+      const response = await fetch(
+        `/api/user/expense/export?period=${encodeURIComponent(period)}`,
+      );
+      if (!response.ok) {
+        throw new Error(await getApiError(response, "Gagal mengekspor pengeluaran"));
+      }
+      const downloadUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = `pengeluaran-${period}.xlsx`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      setNotice(`File pengeluaran ${formatPeriod(period)} berhasil diunduh.`);
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : "Gagal mengekspor pengeluaran.",
+      );
+    } finally {
+      setIsExporting(false);
+    }
   }
 
   return (
@@ -450,17 +649,31 @@ export function ExpenseView() {
                   <h2 className="text-base font-semibold sm:text-lg">Riwayat dana keluar</h2>
                   <p className="mt-1 text-xs text-[#73766e]">{periodRecords.length} catatan · {formatPeriod(period)}</p>
                 </div>
-                <label className="flex h-10 w-full items-center gap-2 rounded-full border border-[#e4e2db] px-3 text-sm sm:w-[230px]">
-                  <Icon className="size-4 shrink-0 text-[#85877f]" name="search" />
-                  <span className="sr-only">Cari pengeluaran</span>
-                  <input
-                    className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-[#85877f]"
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Cari pengeluaran..."
-                    value={search}
-                  />
-                </label>
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                  <button
+                    className="flex h-10 shrink-0 items-center gap-2 rounded-full border border-[#e4e2db] px-3 text-xs font-semibold transition hover:bg-[#f7f5f1] disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={isExporting}
+                    onClick={() => void exportExpense()}
+                    type="button"
+                  >
+                    <Icon className="size-4" name="download" />
+                    {isExporting ? "Menyiapkan..." : "Ekspor Excel"}
+                  </button>
+                  <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-[#e4e2db] px-3 text-sm sm:w-[230px] sm:flex-none">
+                    <Icon className="size-4 shrink-0 text-[#85877f]" name="search" />
+                    <span className="sr-only">Cari pengeluaran</span>
+                    <input
+                      className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-[#85877f]"
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Cari pengeluaran..."
+                      value={search}
+                    />
+                  </label>
+                </div>
               </div>
+              {exportError && (
+                <p className="text-xs text-[#b23c31]" role="alert">{exportError}</p>
+              )}
               <div aria-label="Filter kategori pengeluaran" className="flex gap-2 overflow-x-auto pb-1">
                 {filterCategories.map((category) => (
                   <button
@@ -488,13 +701,22 @@ export function ExpenseView() {
                     <th className="px-6 py-3">Keterangan</th>
                     <th className="px-6 py-3">Kategori</th>
                     <th className="px-6 py-3 text-right">Nominal</th>
+                    <th className="px-6 py-3 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f0efe9]">
                   {visibleRecords.map((record) => (
                     <tr className="text-sm" key={record.id}>
                       <td className="whitespace-nowrap px-6 py-4 text-xs text-[#73766e]">{formatDate(record.date)}</td>
-                      <td className="px-6 py-4 font-medium">{record.description}</td>
+                      <td className="px-6 py-4 font-medium">
+                        <button
+                          className="text-left hover:text-[#ba1a1a] hover:underline"
+                          onClick={() => void openDetails(record)}
+                          type="button"
+                        >
+                          {record.description}
+                        </button>
+                      </td>
                       <td className="px-6 py-4">
                         <span className="inline-flex items-center gap-2 rounded-full bg-[#f5f4ef] px-3 py-1.5 text-xs">
                           <span className="size-1.5 rounded-full" style={{ backgroundColor: getCategoryColor(record.category) }} />
@@ -503,6 +725,15 @@ export function ExpenseView() {
                       </td>
                       <td className="whitespace-nowrap px-6 py-4 text-right font-semibold text-[#ba1a1a]">
                         −{formatMoney(record.amount)}
+                      </td>
+                      <td className="px-6 py-4 text-right">
+                        <button
+                          className="rounded-full border border-[#e4e2db] px-3 py-1.5 text-xs font-medium hover:bg-[#f7f5f1]"
+                          onClick={() => void openDetails(record)}
+                          type="button"
+                        >
+                          Detail
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -532,7 +763,16 @@ export function ExpenseView() {
                       </p>
                     </div>
                   </div>
-                  <p className="shrink-0 text-right text-xs font-semibold text-[#ba1a1a]">−{formatMoney(record.amount)}</p>
+                  <div className="shrink-0 text-right">
+                    <p className="text-xs font-semibold text-[#ba1a1a]">−{formatMoney(record.amount)}</p>
+                    <button
+                      className="mt-1 text-[10px] font-medium text-[#ba1a1a] underline"
+                      onClick={() => void openDetails(record)}
+                      type="button"
+                    >
+                      Detail
+                    </button>
+                  </div>
                 </article>
               ))}
               {visibleRecords.length === 0 && (
@@ -554,7 +794,7 @@ export function ExpenseView() {
           <button
             aria-label="Tutup form pengeluaran"
             className="absolute inset-0 cursor-default bg-[#171815]/45"
-            onClick={() => setIsEntryOpen(false)}
+            onClick={closeEntry}
             type="button"
           />
           <section
@@ -566,28 +806,35 @@ export function ExpenseView() {
             <div className="mx-auto mb-5 h-1 w-10 rounded-full bg-[#d9d7d0] sm:hidden" />
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#73766e]">Catatan baru</p>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#73766e]">
+                  {editingRecord ? "Perbarui catatan" : "Catatan baru"}
+                </p>
                 <h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]" id="expense-form-title">
-                  Catat pengeluaran
+                  {editingRecord ? "Edit pengeluaran" : "Catat pengeluaran"}
                 </h2>
-                <p className="mt-1 text-xs text-[#73766e]">Tambahkan transaksi dana keluar.</p>
+                <p className="mt-1 text-xs text-[#73766e]">
+                  {editingRecord
+                    ? "Perbarui detail transaksi dana keluar."
+                    : "Tambahkan transaksi dana keluar."}
+                </p>
               </div>
               <button
                 aria-label="Tutup form"
                 className="flex size-9 items-center justify-center rounded-full border border-[#e4e2db] bg-white"
-                onClick={() => setIsEntryOpen(false)}
+                onClick={closeEntry}
                 type="button"
               >
                 <Icon className="size-4" name="close" />
               </button>
             </div>
 
-            <form className="mt-7 space-y-5" onSubmit={addExpense}>
+            <form className="mt-7 space-y-5" onSubmit={saveExpense}>
               <label className="block space-y-2">
                 <span className="text-xs font-semibold">Keterangan belanja</span>
                 <input
                   autoFocus
                   className="h-12 w-full rounded-xl border border-[#dedcd4] bg-white px-4 text-sm outline-none transition focus:border-[#ba1a1a]"
+                  defaultValue={editingRecord?.description ?? ""}
                   name="description"
                   placeholder="Contoh: Kopi dan makan siang"
                   required
@@ -599,6 +846,7 @@ export function ExpenseView() {
                   <span className="mr-3 text-sm text-[#73766e]">Rp</span>
                   <input
                     className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                    defaultValue={editingRecord?.amount ?? ""}
                     min="0.01"
                     name="amount"
                     placeholder="0"
@@ -613,6 +861,7 @@ export function ExpenseView() {
                   <span className="text-xs font-semibold">Kategori</span>
                   <select
                     className="h-12 w-full rounded-xl border border-[#dedcd4] bg-white px-3 text-sm outline-none focus:border-[#ba1a1a]"
+                    defaultValue={editingRecord?.category ?? "Makan & kebutuhan"}
                     name="category"
                     required
                   >
@@ -623,24 +872,188 @@ export function ExpenseView() {
                   <span className="text-xs font-semibold">Tanggal</span>
                   <input
                     className="h-12 w-full rounded-xl border border-[#dedcd4] bg-white px-3 text-sm outline-none focus:border-[#ba1a1a]"
-                    defaultValue={getToday()}
+                    defaultValue={editingRecord?.date ?? getToday()}
                     name="date"
                     required
                     type="date"
                   />
                 </label>
               </div>
+              <div className="space-y-3 rounded-2xl border border-[#e4e2db] bg-white p-4">
+                <label className="block space-y-2">
+                  <span className="text-xs font-semibold">Foto bukti (opsional)</span>
+                  <input
+                    accept="image/jpeg,image/png,image/webp"
+                    className="block w-full text-xs text-[#64675f] file:mr-3 file:rounded-full file:border-0 file:bg-[#fff0ee] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#ba1a1a]"
+                    onChange={handleProofChange}
+                    type="file"
+                  />
+                  <span className="block text-[10px] text-[#85877f]">JPG, PNG, atau WebP · Maksimal 5 MB</span>
+                </label>
+                {selectedProof && (
+                  <div>
+                    <Image
+                      alt="Pratinjau foto bukti pengeluaran"
+                      className="max-h-48 w-full rounded-xl object-contain"
+                      height={480}
+                      src={selectedProof.imageDataUrl}
+                      unoptimized
+                      width={640}
+                    />
+                    <p className="mt-2 truncate text-[10px] text-[#73766e]">{selectedProof.fileName}</p>
+                  </div>
+                )}
+                {!selectedProof && editingRecord?.proof && !removeProof && (
+                  <div>
+                    <Image
+                      alt="Foto bukti pengeluaran saat ini"
+                      className="max-h-48 w-full rounded-xl object-contain"
+                      height={480}
+                      src={editingRecord.proof.imageDataUrl}
+                      unoptimized
+                      width={640}
+                    />
+                    <p className="mt-2 truncate text-[10px] text-[#73766e]">
+                      Foto saat ini: {editingRecord.proof.fileName}
+                    </p>
+                  </div>
+                )}
+                {editingRecord?.hasProof && (
+                  <label className="flex items-center gap-2 text-xs text-[#64675f]">
+                    <input
+                      checked={removeProof}
+                      onChange={(event) => {
+                        setRemoveProof(event.target.checked);
+                        if (event.target.checked) setSelectedProof(null);
+                      }}
+                      type="checkbox"
+                    />
+                    Hapus foto bukti saat ini
+                  </label>
+                )}
+              </div>
               {entryError && <p className="text-xs text-[#b23c31]" role="alert">{entryError}</p>}
               <button
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#ba1a1a] text-sm font-semibold text-white transition hover:bg-[#971712] disabled:cursor-not-allowed disabled:opacity-60"
-                disabled={isSaving}
+                disabled={isSaving || isReadingProof}
                 type="submit"
               >
-                {!isSaving && <Icon className="size-4" name="check" />}
-                {isSaving ? "Menyimpan..." : "Simpan pengeluaran"}
+                {!isSaving && !isReadingProof && <Icon className="size-4" name="check" />}
+                {isSaving
+                  ? "Menyimpan..."
+                  : isReadingProof
+                    ? "Membaca foto..."
+                  : editingRecord
+                    ? "Simpan perubahan"
+                    : "Simpan pengeluaran"}
               </button>
               <p className="text-center text-[10px] text-[#85877f]">Data tersimpan di akun OTW Anda.</p>
             </form>
+          </section>
+        </div>
+      )}
+
+      {isDetailOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-stretch sm:justify-end">
+          <button
+            aria-label="Tutup detail pengeluaran"
+            className="absolute inset-0 cursor-default bg-[#171815]/45"
+            onClick={closeDetails}
+            type="button"
+          />
+          <section
+            aria-labelledby="expense-detail-title"
+            aria-modal="true"
+            className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-[28px] bg-[#fbfaf7] p-5 shadow-2xl sm:h-full sm:max-h-none sm:max-w-[480px] sm:rounded-none sm:p-7"
+            role="dialog"
+          >
+            <div className="mx-auto mb-5 h-1 w-10 rounded-full bg-[#d9d7d0] sm:hidden" />
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#73766e]">
+                  Rincian transaksi
+                </p>
+                <h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]" id="expense-detail-title">
+                  Detail pengeluaran
+                </h2>
+              </div>
+              <button
+                aria-label="Tutup detail"
+                className="flex size-9 items-center justify-center rounded-full border border-[#e4e2db] bg-white"
+                onClick={closeDetails}
+                type="button"
+              >
+                <Icon className="size-4" name="close" />
+              </button>
+            </div>
+            {isDetailLoading && (
+              <p className="mt-6 text-xs text-[#73766e]" role="status">Memuat detail pengeluaran...</p>
+            )}
+            {detailError && (
+              <p className="mt-6 rounded-xl border border-[#ecc9c5] bg-[#fff0ee] px-4 py-3 text-xs text-[#8f1d18]" role="alert">
+                {detailError}
+              </p>
+            )}
+            {detailRecord && (
+              <div className="mt-7 space-y-5">
+                <div className="rounded-2xl bg-white p-5">
+                  <p className="text-xs text-[#73766e]">Nominal pengeluaran</p>
+                  <p className="mt-2 text-2xl font-semibold text-[#ba1a1a]">
+                    −{formatMoney(detailRecord.amount)}
+                  </p>
+                </div>
+                <dl className="space-y-4 rounded-2xl border border-[#e7e4dd] bg-white p-5 text-sm">
+                  <div>
+                    <dt className="text-[11px] text-[#73766e]">Keterangan</dt>
+                    <dd className="mt-1 font-medium">{detailRecord.description}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#73766e]">Kategori</dt>
+                    <dd className="mt-1 font-medium">{detailRecord.category}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#73766e]">Tanggal</dt>
+                    <dd className="mt-1 font-medium">{formatDate(detailRecord.date)}</dd>
+                  </div>
+                </dl>
+                {detailRecord.proof && (
+                  <div className="rounded-2xl border border-[#e7e4dd] bg-white p-4">
+                    <p className="mb-3 text-xs font-semibold">Foto bukti</p>
+                    <Image
+                      alt={`Foto bukti pengeluaran: ${detailRecord.proof.fileName}`}
+                      className="max-h-72 w-full rounded-xl object-contain"
+                      height={720}
+                      src={detailRecord.proof.imageDataUrl}
+                      unoptimized
+                      width={960}
+                    />
+                    <p className="mt-2 truncate text-[10px] text-[#73766e]">
+                      {detailRecord.proof.fileName}
+                    </p>
+                  </div>
+                )}
+                {detailRecord.hasProof && !detailRecord.proof && !isDetailLoading && (
+                  <p className="text-xs text-[#73766e]">Foto bukti tidak dapat dimuat.</p>
+                )}
+              </div>
+            )}
+            <div className="mt-7 flex gap-3">
+              <button
+                className="flex h-11 flex-1 items-center justify-center rounded-full border border-[#e4e2db] bg-white text-sm font-semibold"
+                onClick={closeDetails}
+                type="button"
+              >
+                Tutup
+              </button>
+              <button
+                className="flex h-11 flex-1 items-center justify-center rounded-full bg-[#ba1a1a] text-sm font-semibold text-white disabled:opacity-50"
+                disabled={!detailRecord || isDetailLoading}
+                onClick={editDetails}
+                type="button"
+              >
+                Edit catatan
+              </button>
+            </div>
           </section>
         </div>
       )}

@@ -27,6 +27,8 @@ export async function GET(request: Request) {
       occurredOn: true,
       description: true,
       category: true,
+      proofFileName: true,
+      proofMimeType: true,
     },
   });
 
@@ -38,6 +40,8 @@ export async function GET(request: Request) {
         date: record.occurredOn.toISOString().slice(0, 10),
         description: record.description,
         category: record.category,
+        hasProof: Boolean(record.proofFileName && record.proofMimeType),
+        proofFileName: record.proofFileName,
       })),
     },
     { headers: { "cache-control": "private, no-store" } },
@@ -92,6 +96,13 @@ export async function POST(request: Request) {
       occurredOn: new Date(`${parsed.data.date}T00:00:00.000Z`),
       description: parsed.data.description,
       category: parsed.data.category,
+      ...(parsed.data.proof
+        ? {
+            proofFileName: parsed.data.proof.fileName,
+            proofMimeType: parsed.data.proof.mimeType,
+            proofData: Buffer.from(parsed.data.proof.base64, "base64"),
+          }
+        : {}),
     },
     select: {
       id: true,
@@ -99,6 +110,8 @@ export async function POST(request: Request) {
       occurredOn: true,
       description: true,
       category: true,
+      proofFileName: true,
+      proofMimeType: true,
     },
   });
 
@@ -110,6 +123,8 @@ export async function POST(request: Request) {
         date: record.occurredOn.toISOString().slice(0, 10),
         description: record.description,
         category: record.category,
+        hasProof: Boolean(record.proofFileName && record.proofMimeType),
+        proofFileName: record.proofFileName,
       },
     },
     { status: 201, headers: { "cache-control": "private, no-store" } },

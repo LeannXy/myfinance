@@ -24,36 +24,57 @@ enum TransactionType {
   EXPENSE
 }
 
+enum TransactionReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ContributionCycle {
+  MONTHLY
+  ANYTIME
+}
+
+enum GroupReminderStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
 model User {
-  id                   String            @id
-  name                 String
-  email                String            @unique
-  emailVerified        Boolean           @default(false)
-  image                String?
-  role                 String            @default("USER")
-  deletedAt            DateTime?
-  twoFactorEnabled     Boolean           @default(false)
-  createdAt            DateTime          @default(now())
-  updatedAt            DateTime          @updatedAt
-  sessions             Session[]
-  accounts             Account[]
-  workspaceMemberships WorkspaceMember[]
-  preferences           UserPreference?
-  twoFactor             TwoFactor?
-  createdTransactions   FinanceTransaction[]
+  id                      String                  @id
+  name                    String
+  email                   String                  @unique
+  emailVerified           Boolean                 @default(false)
+  image                   String?
+  role                    String                  @default("USER")
+  deletedAt               DateTime?
+  twoFactorEnabled        Boolean                 @default(false)
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+  sessions                Session[]
+  accounts                Account[]
+  workspaceMemberships    WorkspaceMember[]
+  preferences             UserPreference?
+  twoFactor               TwoFactor?
+  createdTransactions     FinanceTransaction[]
+  reviewedTransactions    FinanceTransaction[]    @relation("TransactionReviewer")
+  auditEvents             AuditEvent[]
+  groupReminderDeliveries GroupReminderDelivery[]
 }
 
 model Session {
-  id        String   @id
-  expiresAt DateTime
-  token     String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  ipAddress String?
-  userAgent String?
-  userId    String
+  id           String   @id
+  expiresAt    DateTime
+  token        String   @unique
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  ipAddress    String?
+  userAgent    String?
+  userId       String
   lastActiveAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }
@@ -89,26 +110,37 @@ model Verification {
 }
 
 model TwoFactor {
-  id                     String    @id
-  secret                 String
-  backupCodes            String
-  userId                 String    @unique
-  verified               Boolean   @default(true)
-  failedVerificationCount Int      @default(0)
-  lockedUntil            DateTime?
-  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String    @unique
+  verified                Boolean   @default(true)
+  failedVerificationCount Int       @default(0)
+  lockedUntil             DateTime?
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Workspace {
-  id        String            @id @default(uuid()) @db.Uuid
-  name      String
-  type      WorkspaceType     @default(PERSONAL)
-  currency  String            @default("IDR")
-  createdAt DateTime          @default(now())
-  deletedAt DateTime?
-  members   WorkspaceMember[]
-  transactions FinanceTransaction[]
-  categories Category[]
+  id                 String                  @id @default(uuid()) @db.Uuid
+  name               String
+  type               WorkspaceType           @default(PERSONAL)
+  currency           String                  @default("IDR")
+  description        String?                 @db.VarChar(500)
+  invitationCode     String?                 @unique @db.VarChar(20)
+  monthlyTarget      Decimal?                @db.Decimal(16, 2)
+  contributionCycle  ContributionCycle       @default(ANYTIME)
+  qrisFileName       String?                 @db.VarChar(255)
+  qrisMimeType       String?                 @db.VarChar(32)
+  qrisImage          Bytes?                  @db.ByteA
+  billingSchedule    Json?                   @db.JsonB
+  createdAt          DateTime                @default(now())
+  deletedAt          DateTime?
+  members            WorkspaceMember[]
+  transactions       FinanceTransaction[]
+  categories         Category[]
+  bankAccounts       WorkspaceBankAccount[]
+  reminderDeliveries GroupReminderDelivery[]
+  auditEvents        AuditEvent[]
 }
 
 model WorkspaceMember {
@@ -124,49 +156,106 @@ model WorkspaceMember {
 }
 
 model FinanceTransaction {
-  id              String          @id @default(uuid()) @db.Uuid
-  workspaceId     String          @db.Uuid
-  createdByUserId String
-  type            TransactionType
-  amount          Decimal         @db.Decimal(16, 2)
-  occurredOn      DateTime        @db.Date
-  description     String          @db.VarChar(160)
-  category        String          @db.VarChar(80)
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
-  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  createdBy       User            @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  id               String                  @id @default(uuid()) @db.Uuid
+  workspaceId      String                  @db.Uuid
+  createdByUserId  String
+  reviewedByUserId String?
+  type             TransactionType
+  amount           Decimal                 @db.Decimal(16, 2)
+  occurredOn       DateTime                @db.Date
+  description      String                  @db.VarChar(160)
+  category         String                  @db.VarChar(80)
+  paymentMethod    String                  @default("Tunai") @db.VarChar(120)
+  note             String                  @default("") @db.VarChar(500)
+  proofFileName    String?                 @db.VarChar(255)
+  proofMimeType    String?                 @db.VarChar(32)
+  proofData        Bytes?                  @db.ByteA
+  reviewStatus     TransactionReviewStatus @default(APPROVED)
+  reviewNote       String?                 @db.VarChar(500)
+  reviewedAt       DateTime?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  workspace        Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy        User                    @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  reviewedBy       User?                   @relation("TransactionReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, type, occurredOn])
+  @@index([workspaceId, reviewStatus, occurredOn])
   @@index([createdByUserId])
 }
 
+model WorkspaceBankAccount {
+  id            String    @id @default(uuid()) @db.Uuid
+  workspaceId   String    @db.Uuid
+  bankName      String    @db.VarChar(80)
+  accountNumber String    @db.VarChar(80)
+  accountHolder String    @db.VarChar(120)
+  createdAt     DateTime  @default(now())
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, accountNumber])
+  @@index([workspaceId])
+}
+
+model GroupReminderDelivery {
+  id          String              @id @default(uuid()) @db.Uuid
+  workspaceId String              @db.Uuid
+  userId      String
+  dueOn       DateTime            @db.Date
+  status      GroupReminderStatus @default(PENDING)
+  attemptedAt DateTime?
+  sentAt      DateTime?
+  lastError   String?             @db.VarChar(500)
+  createdAt   DateTime            @default(now())
+  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, dueOn])
+  @@index([status, attemptedAt])
+}
+
+model AuditEvent {
+  id          String     @id @default(uuid()) @db.Uuid
+  actorUserId String?
+  workspaceId String?    @db.Uuid
+  action      String     @db.VarChar(80)
+  targetType  String     @db.VarChar(80)
+  targetId    String?    @db.VarChar(120)
+  metadata    Json?
+  createdAt   DateTime   @default(now())
+  actor       User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
 model Category {
-  id              String          @id @default(uuid()) @db.Uuid
-  workspaceId     String          @db.Uuid
-  name            String          @db.VarChar(80)
-  normalizedName  String          @db.VarChar(80)
-  type            TransactionType
-  icon            String          @db.VarChar(40)
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
-  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id             String          @id @default(uuid()) @db.Uuid
+  workspaceId    String          @db.Uuid
+  name           String          @db.VarChar(80)
+  normalizedName String          @db.VarChar(80)
+  type           TransactionType
+  icon           String          @db.VarChar(40)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, type, normalizedName])
   @@index([workspaceId, type])
 }
 
 model UserPreference {
-  userId          String   @id
-  currency        String   @default("IDR")
-  periodStart     Int      @default(1)
-  quickAmounts    Boolean  @default(true)
-  dailyReminder   Boolean  @default(false)
-  sharedActivity  Boolean  @default(false)
-  weeklySummary   Boolean  @default(false)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         String   @id
+  currency       String   @default("IDR")
+  periodStart    Int      @default(1)
+  quickAmounts   Boolean  @default(true)
+  dailyReminder  Boolean  @default(false)
+  sharedActivity Boolean  @default(false)
+  weeklySummary  Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model PlatformSetting {
@@ -180,8 +269,8 @@ model PlatformSetting {
 }
 
 model FailedLoginAttempt {
-  emailDigest      String   @id
-  attempts         Int      @default(1)
-  windowStartedAt  DateTime @default(now())
-  alertSentAt      DateTime?
+  emailDigest     String    @id
+  attempts        Int       @default(1)
+  windowStartedAt DateTime  @default(now())
+  alertSentAt     DateTime?
 }

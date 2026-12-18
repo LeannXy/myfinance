@@ -29,6 +29,7 @@ const navigationItems: NavigationItem[] = [
 type DashboardNavigationProps = {
   active: ActiveItem;
   onAddTransaction: () => void;
+  userName?: string;
   addActionLabel?: string;
   onIncomeClick?: () => void;
   onExpenseClick?: () => void;
@@ -37,10 +38,19 @@ type DashboardNavigationProps = {
 export function DashboardNavigation({
   active,
   onAddTransaction,
+  userName,
   addActionLabel = "Catat transaksi baru",
   onIncomeClick,
   onExpenseClick,
 }: DashboardNavigationProps) {
+  const displayName = userName?.trim() || "Akun pribadi";
+  const initials = displayName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part.charAt(0))
+    .join("")
+    .toLocaleUpperCase("id-ID");
+
   function renderItem(item: NavigationItem, compact = false) {
     const isActive = item.id === active;
 
@@ -93,10 +103,10 @@ export function DashboardNavigation({
         </div>
         <div className="flex items-center gap-2 border-t border-[#c4c7c9] pt-4">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#c4c7c9] bg-[#f6f3f2] text-xs font-semibold text-[#444749]">
-            N
+            {initials || "U"}
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-[#1c1b1b]">Nadya Pratama</p>
+            <p className="truncate text-sm font-semibold text-[#1c1b1b]">{displayName}</p>
             <p className="text-[11px] text-[#444749]">USER</p>
           </div>
         </div>

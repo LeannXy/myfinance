@@ -74,7 +74,7 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Run authentication integration test
+      - name: Run database integration tests
         run: npm run test:integration
         env:
           AUTH_INTEGRATION: "1"

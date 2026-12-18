@@ -92,3 +92,48 @@ export async function sendFailedLoginAlert(recipientEmails: string[]) {
     text: "Terdeteksi sedikitnya tiga percobaan masuk yang gagal dalam 15 menit. Jika aktivitas ini tidak dikenali, tinjau keamanan akun administrator.",
   });
 }
+
+export async function sendGroupContributionReminderEmail({
+  email,
+  groupName,
+  target,
+  paid,
+  dueDate,
+  groupUrl,
+}: {
+  email: string;
+  groupName: string;
+  target: number;
+  paid: number;
+  dueDate: string;
+  groupUrl: string;
+}) {
+  const from = process.env.SMTP_FROM;
+  if (!from) throw new Error("SMTP_FROM must be configured.");
+
+  const formatMoney = (amount: number) =>
+    new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      maximumFractionDigits: 0,
+    }).format(amount);
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[character] ?? character);
+  const safeGroupName = escapeHtml(groupName);
+  const safeGroupUrl = escapeHtml(groupUrl);
+  const remaining = Math.max(0, target - paid);
+
+  await createSmtpTransport().sendMail({
+    from,
+    to: email,
+    subject: "Pengingat tagihan Kas Bersama OTW",
+    text: `Pengingat iuran ${groupName}. Jatuh tempo ${dueDate}. Target bulanan: ${formatMoney(target)}. Disetujui bulan ini: ${formatMoney(paid)}. Sisa: ${formatMoney(remaining)}. Buka Kas Bersama: ${groupUrl}`,
+    html: `<p>Pengingat iuran untuk grup <strong>${safeGroupName}</strong>.</p><p>Jatuh tempo: <strong>${escapeHtml(dueDate)}</strong></p><table><tr><td>Target iuran bulanan</td><td>${formatMoney(target)}</td></tr><tr><td>Setoran disetujui bulan ini</td><td>${formatMoney(paid)}</td></tr><tr><td>Sisa tagihan</td><td><strong>${formatMoney(remaining)}</strong></td></tr></table><p><a href="${safeGroupUrl}">Buka Kas Bersama</a> untuk melihat QRIS dan rekening pembayaran.</p>`,
+  });
+}

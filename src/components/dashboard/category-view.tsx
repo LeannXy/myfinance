@@ -454,7 +454,7 @@ export function CategoryView() {
             )}
           </section>
           <p className="text-center text-[10px] text-[#85877f]">
-            Kategori kustom tersimpan di akun dan tersedia pada form pemasukan serta pengeluaran.
+            Kategori kustom tersimpan di akun dan tersedia pada form pemasukan, pengeluaran, serta catatan kas bersama.
           </p>
         </main>
       </div>

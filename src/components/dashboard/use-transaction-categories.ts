@@ -11,9 +11,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function useTransactionCategories(type: CategoryFlow) {
-  const [categories, setCategories] = useState(
-    defaultCategories.filter((category) => category.type === type).map((category) => category.name),
-  );
+  const [categoriesByType, setCategoriesByType] = useState<Record<CategoryFlow, string[]>>({
+    income: defaultCategories.filter((category) => category.type === "income").map((category) => category.name),
+    expense: defaultCategories.filter((category) => category.type === "expense").map((category) => category.name),
+  });
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -39,18 +40,21 @@ export function useTransactionCategories(type: CategoryFlow) {
         if (!isRecord(payload) || !Array.isArray(payload.categories)) {
           throw new Error("Respons kategori dari server tidak valid.");
         }
-        const names = payload.categories.flatMap((category) => {
+        const namesByType: Record<CategoryFlow, string[]> = { income: [], expense: [] };
+        for (const category of payload.categories) {
           if (
             isRecord(category) &&
-            category.type === type &&
+            (category.type === "income" || category.type === "expense") &&
             typeof category.name === "string"
           ) {
-            return [category.name];
+            namesByType[category.type].push(category.name);
           }
-          return [];
-        });
+        }
         if (active) {
-          setCategories([...new Set(names)]);
+          setCategoriesByType({
+            income: [...new Set(namesByType.income)],
+            expense: [...new Set(namesByType.expense)],
+          });
           setError("");
         }
       } catch (loadError) {
@@ -64,7 +68,7 @@ export function useTransactionCategories(type: CategoryFlow) {
     return () => {
       active = false;
     };
-  }, [type]);
+  }, []);
 
-  return { categories, error };
+  return { categories: categoriesByType[type], error };
 }

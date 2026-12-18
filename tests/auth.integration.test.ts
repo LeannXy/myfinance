@@ -16,8 +16,14 @@ type AuthModules = {
   settingsPatch: (typeof import("@/app/api/user/settings/route"))["PATCH"];
   incomeGet: (typeof import("@/app/api/user/income/route"))["GET"];
   incomePost: (typeof import("@/app/api/user/income/route"))["POST"];
+  incomeTransactionGet: (typeof import("@/app/api/user/income/[id]/route"))["GET"];
+  incomeTransactionPatch: (typeof import("@/app/api/user/income/[id]/route"))["PATCH"];
+  incomeExcelGet: (typeof import("@/app/api/user/income/export/route"))["GET"];
   expenseGet: (typeof import("@/app/api/user/expense/route"))["GET"];
   expensePost: (typeof import("@/app/api/user/expense/route"))["POST"];
+  expenseTransactionGet: (typeof import("@/app/api/user/expense/[id]/route"))["GET"];
+  expenseTransactionPatch: (typeof import("@/app/api/user/expense/[id]/route"))["PATCH"];
+  expenseExcelGet: (typeof import("@/app/api/user/expense/export/route"))["GET"];
   categoriesGet: (typeof import("@/app/api/user/categories/route"))["GET"];
   categoriesPost: (typeof import("@/app/api/user/categories/route"))["POST"];
   categoryPatch: (typeof import("@/app/api/user/categories/[id]/route"))["PATCH"];
@@ -124,8 +130,14 @@ integrationDescribe("database-backed authentication", () => {
       settingsPatch: (await import("@/app/api/user/settings/route")).PATCH,
       incomeGet: (await import("@/app/api/user/income/route")).GET,
       incomePost: (await import("@/app/api/user/income/route")).POST,
+      incomeTransactionGet: (await import("@/app/api/user/income/[id]/route")).GET,
+      incomeTransactionPatch: (await import("@/app/api/user/income/[id]/route")).PATCH,
+      incomeExcelGet: (await import("@/app/api/user/income/export/route")).GET,
       expenseGet: (await import("@/app/api/user/expense/route")).GET,
       expensePost: (await import("@/app/api/user/expense/route")).POST,
+      expenseTransactionGet: (await import("@/app/api/user/expense/[id]/route")).GET,
+      expenseTransactionPatch: (await import("@/app/api/user/expense/[id]/route")).PATCH,
+      expenseExcelGet: (await import("@/app/api/user/expense/export/route")).GET,
       categoriesGet: (await import("@/app/api/user/categories/route")).GET,
       categoriesPost: (await import("@/app/api/user/categories/route")).POST,
       categoryPatch: (await import("@/app/api/user/categories/[id]/route")).PATCH,
@@ -230,6 +242,10 @@ integrationDescribe("database-backed authentication", () => {
       amount: "1250000.50",
       category: "Gaji",
       date: "2026-12-17",
+      proof: {
+        fileName: "slip-gaji.png",
+        imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      },
     };
     const untrustedIncomeResponse = await modules.incomePost(
       new Request(`${baseURL}/api/user/income`, {
@@ -280,16 +296,39 @@ integrationDescribe("database-backed authentication", () => {
     });
     expect(savedTransaction?.createdByUserId).toBe(user!.id);
     expect(savedTransaction?.type).toBe("INCOME");
+    expect(savedTransaction?.proofFileName).toBe("slip-gaji.png");
 
     const incomeListResponse = await modules.incomeGet(
       new Request(`${baseURL}/api/user/income`, { headers: { cookie } }),
     );
     expect(incomeListResponse.status).toBe(200);
     const incomeList = (await incomeListResponse.json()) as {
-      records: Array<{ id: string }>;
+      records: Array<{ id: string; hasProof: boolean; proofFileName: string | null }>;
     };
     expect(incomeList.records.map((record) => record.id)).toContain(
       createdIncome.record.id,
+    );
+    expect(incomeList.records).toContainEqual(
+      expect.objectContaining({
+        id: createdIncome.record.id,
+        hasProof: true,
+        proofFileName: "slip-gaji.png",
+      }),
+    );
+
+    const incomeDetailResponse = await modules.incomeTransactionGet(
+      new Request(`${baseURL}/api/user/income/${createdIncome.record.id}`, {
+        headers: { cookie },
+      }),
+      { params: Promise.resolve({ id: createdIncome.record.id }) },
+    );
+    if (!incomeDetailResponse) throw new Error("Income detail handler is unavailable.");
+    expect(incomeDetailResponse.status).toBe(200);
+    const incomeDetail = (await incomeDetailResponse.json()) as {
+      record: { proof: { imageDataUrl: string } | null };
+    };
+    expect(incomeDetail.record.proof?.imageDataUrl).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
     );
 
     const expensePayload = {
@@ -297,6 +336,10 @@ integrationDescribe("database-backed authentication", () => {
       amount: "450000.75",
       category: "Makan & kebutuhan",
       date: "2026-12-18",
+      proof: {
+        fileName: "struk-belanja.png",
+        imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      },
     };
     const invalidCategoryResponse = await modules.expensePost(
       new Request(`${baseURL}/api/user/expense`, {
@@ -340,14 +383,30 @@ integrationDescribe("database-backed authentication", () => {
     );
     expect(expenseListResponse.status).toBe(200);
     const expenseList = (await expenseListResponse.json()) as {
-      records: Array<{ id: string }>;
+      records: Array<{ id: string; hasProof: boolean; proofFileName: string | null }>;
     };
     expect(expenseList.records.map((record) => record.id)).toContain(
       createdExpense.record.id,
     );
+    expect(expenseList.records).toContainEqual(
+      expect.objectContaining({
+        id: createdExpense.record.id,
+        hasProof: true,
+        proofFileName: "struk-belanja.png",
+      }),
+    );
     expect(incomeList.records.map((record) => record.id)).not.toContain(
       createdExpense.record.id,
     );
+
+    const expenseDetailResponse = await modules.expenseTransactionGet(
+      new Request(`${baseURL}/api/user/expense/${createdExpense.record.id}`, {
+        headers: { cookie },
+      }),
+      { params: Promise.resolve({ id: createdExpense.record.id }) },
+    );
+    if (!expenseDetailResponse) throw new Error("Expense detail handler is unavailable.");
+    expect(expenseDetailResponse.status).toBe(200);
 
     const customExpenseResponse = await modules.expensePost(
       new Request(`${baseURL}/api/user/expense`, {
@@ -469,6 +528,109 @@ integrationDescribe("database-backed authentication", () => {
     expect(exportedData.customCategories).toContainEqual(
       expect.objectContaining({ name: "Kopi & Jajan", type: "expense" }),
     );
+
+    const invalidIncomeUpdate = await modules.incomeTransactionPatch(
+      new Request(`${baseURL}/api/user/income/${createdIncome.record.id}`, {
+        method: "PATCH",
+        headers: {
+          cookie,
+          origin: baseURL,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          description: "Gaji tidak valid",
+          amount: "1250002",
+          category: "Kategori tidak tersedia",
+          date: "2026-12-17",
+        }),
+      }),
+      { params: Promise.resolve({ id: createdIncome.record.id }) },
+    );
+    if (!invalidIncomeUpdate) throw new Error("Income update handler is unavailable.");
+    expect(invalidIncomeUpdate.status).toBe(400);
+
+    const incomeUpdateResponse = await modules.incomeTransactionPatch(
+      new Request(`${baseURL}/api/user/income/${createdIncome.record.id}`, {
+        method: "PATCH",
+        headers: {
+          cookie,
+          origin: baseURL,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          description: "Gaji integrasi diperbarui",
+          amount: "1250002",
+          category: "Gaji",
+          date: "2026-12-19",
+        }),
+      }),
+      { params: Promise.resolve({ id: createdIncome.record.id }) },
+    );
+    if (!incomeUpdateResponse) throw new Error("Income update handler is unavailable.");
+    expect(incomeUpdateResponse.status).toBe(200);
+    expect(
+      (
+        await modules.prisma.financeTransaction.findUnique({
+          where: { id: createdIncome.record.id },
+        })
+      )?.proofFileName,
+    ).toBe("slip-gaji.png");
+
+    const incomeExcelResponse = await modules.incomeExcelGet(
+      new Request(`${baseURL}/api/user/income/export?period=2026-12`, {
+        headers: { cookie },
+      }),
+    );
+    expect(incomeExcelResponse.status).toBe(200);
+    expect(incomeExcelResponse.headers.get("content-type")).toContain(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    expect(
+      Array.from(new Uint8Array(await incomeExcelResponse.arrayBuffer()).slice(0, 2)),
+    ).toEqual([0x50, 0x4b]);
+    const invalidPeriodExport = await modules.incomeExcelGet(
+      new Request(`${baseURL}/api/user/income/export?period=2026-13`, {
+        headers: { cookie },
+      }),
+    );
+    expect(invalidPeriodExport.status).toBe(400);
+
+    const expenseUpdateResponse = await modules.expenseTransactionPatch(
+      new Request(`${baseURL}/api/user/expense/${createdExpense.record.id}`, {
+        method: "PATCH",
+        headers: {
+          cookie,
+          origin: baseURL,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          description: "Belanja integrasi diperbarui",
+          amount: "450000.75",
+          category: "Makan & kebutuhan",
+          date: "2026-12-20",
+          proof: null,
+        }),
+      }),
+      { params: Promise.resolve({ id: createdExpense.record.id }) },
+    );
+    if (!expenseUpdateResponse) throw new Error("Expense update handler is unavailable.");
+    expect(expenseUpdateResponse.status).toBe(200);
+    expect(
+      (
+        await modules.prisma.financeTransaction.findUnique({
+          where: { id: createdExpense.record.id },
+        })
+      )?.proofFileName,
+    ).toBeNull();
+    const expenseExcelResponse = await modules.expenseExcelGet(
+      new Request(`${baseURL}/api/user/expense/export?period=2026-12`, {
+        headers: { cookie },
+      }),
+    );
+    expect(expenseExcelResponse.status).toBe(200);
+    expect(
+      Array.from(new Uint8Array(await expenseExcelResponse.arrayBuffer()).slice(0, 2)),
+    ).toEqual([0x50, 0x4b]);
 
     const settingsHeaders = new Headers({
       cookie,
@@ -660,6 +822,7 @@ integrationDescribe("database-backed authentication", () => {
     });
     expect(restoredUser?.deletedAt).toBeNull();
     expect(restoredUser?.workspaceMemberships[0].workspace.deletedAt).toBeNull();
+
   });
 
   afterAll(async () => {

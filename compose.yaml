@@ -23,6 +23,7 @@ services:
       DATABASE_URL: ${DATABASE_URL_DOCKER:?Set DATABASE_URL_DOCKER in .env}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:?Set BETTER_AUTH_URL in .env}
+      GROUP_REMINDER_CRON_SECRET: ${GROUP_REMINDER_CRON_SECRET:?Set GROUP_REMINDER_CRON_SECRET in .env}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_SECURE: ${SMTP_SECURE:-false}
@@ -44,6 +45,19 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    restart: unless-stopped
+
+  group-reminder-worker:
+    build:
+      context: .
+      target: runner
+    command: ["node", "scripts/group-reminder-worker.mjs"]
+    environment:
+      GROUP_REMINDER_ENDPOINT: http://app:3000/api/cron/group-reminders
+      GROUP_REMINDER_CRON_SECRET: ${GROUP_REMINDER_CRON_SECRET:?Set GROUP_REMINDER_CRON_SECRET in .env}
+    depends_on:
+      app:
+        condition: service_healthy
     restart: unless-stopped
 
   nginx:

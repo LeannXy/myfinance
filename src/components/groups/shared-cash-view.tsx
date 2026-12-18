@@ -5,9 +5,13 @@ import Image from "next/image";
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { DashboardNavigation } from "@/components/dashboard/dashboard-navigation";
+import { useTransactionCategories } from "@/components/dashboard/use-transaction-categories";
+import { getJakartaDateParts, type GroupBillingSchedule } from "@/lib/groups/billing-schedule";
+import { formatRupiahInput, parseRupiahInput } from "@/lib/groups/money";
 
 type GroupRole = "ADMIN" | "MEMBER";
-type MemberRole = GroupRole | "TREASURER";
+type MemberRole = "OWNER" | "ADMIN" | "MEMBER" | "VIEWER" | "TREASURER";
+type BillingFrequency = GroupBillingSchedule["frequency"];
 type FlowType = "income" | "expense";
 type ReviewStatus = "PENDING" | "APPROVED" | "REJECTED";
 type GroupPage = "home" | "create" | "join" | "group" | "admin" | "entry";
@@ -26,6 +30,9 @@ type BankAccount = {
 };
 
 type Member = {
+  userId?: string;
+  isCurrentUser?: boolean;
+  joinedAt?: string;
   name: string;
   contact: string;
   role: MemberRole;
@@ -34,19 +41,17 @@ type Member = {
 
 type NewGroupData = {
   name: string;
-  joinCode: string;
-  members: Member[];
+  description: string;
   monthlyTarget: number | null;
   contributionCycle: ContributionCycle;
-  qris?: GroupQris | null;
-  bankAccounts?: BankAccount[];
 };
 
-type JoinGroupData = {
-  code: string;
-  displayName: string;
-  email: string;
-  note: string;
+type GroupPreview = {
+  id: string;
+  name: string;
+  joinCode: string;
+  ownerName: string;
+  memberCount: number;
 };
 
 type GroupTransaction = {
@@ -54,8 +59,10 @@ type GroupTransaction = {
   title: string;
   amount: number;
   type: FlowType;
+  category: string;
   date: string;
   createdBy: string;
+  createdByContact?: string;
   method: string;
   note: string;
   status: ReviewStatus;
@@ -71,6 +78,7 @@ type SharedGroup = {
   name: string;
   description: string;
   joinCode: string;
+  currentUserRole: "OWNER" | "ADMIN" | "MEMBER" | "VIEWER";
   ownerName: string;
   role: GroupRole;
   currentUser: string;
@@ -78,6 +86,7 @@ type SharedGroup = {
   transactions: GroupTransaction[];
   monthlyTarget: number | null;
   contributionCycle: ContributionCycle;
+  billingSchedule: GroupBillingSchedule | null;
   qris?: GroupQris | null;
   bankAccounts?: BankAccount[];
 };
@@ -92,6 +101,18 @@ const formatMoney = (amount: number) =>
     currency: "IDR",
     maximumFractionDigits: 0,
   }).format(amount);
+
+function formatBillingSchedule(schedule: GroupBillingSchedule | null) {
+  if (!schedule || schedule.frequency === "NONE") return "Jadwal tagihan belum diatur";
+  if (schedule.frequency === "DAILY") return "Setiap hari";
+  if (schedule.frequency === "MONTHLY") return `Setiap tanggal ${schedule.dayOfMonth}`;
+
+  const weekdays = ["", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
+  const days = schedule.weekdays.map((day) => weekdays[day]).join(", ");
+  return schedule.frequency === "CUSTOM_WEEKLY"
+    ? `Kustom · ${days}`
+    : `Setiap minggu · ${days}`;
+}
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("id-ID", {
@@ -108,120 +129,33 @@ function getLocalDateInputValue() {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function normalizeInviteCode(value: string) {
-  const normalized = value.trim().toUpperCase();
-  return normalized.match(/[A-Z0-9]+-\d{4}/)?.[0] ?? normalized;
-}
-
-function demoGroup(): SharedGroup {
-  return {
-    id: "demo-rumah",
-    name: "Rumah & Harian",
-    description: "Catatan pemasukan iuran dan pengeluaran bersama.",
-    joinCode: "RUMAH-4829",
-    ownerName: "Bima Saputra",
-    role: "MEMBER",
-    currentUser: "",
-    members: [
-      { name: "Bima Saputra", contact: "bima@example.id", role: "ADMIN" },
-      { name: "Rina Putri", contact: "rina@example.id", role: "MEMBER" },
-    ],
-    transactions: [
-      {
-        id: "demo-1",
-        title: "Setoran iuran bulanan",
-        amount: 3_000_000,
-        type: "income",
-        date: "2026-12-15",
-        createdBy: "Bima Saputra",
-        method: "Transfer",
-        note: "Iuran kas bersama bulan Desember.",
-        status: "APPROVED",
-      },
-      {
-        id: "demo-2",
-        title: "Tagihan listrik dan air",
-        amount: 1_150_000,
-        type: "expense",
-        date: "2026-12-14",
-        createdBy: "Rina Putri",
-        method: "Transfer",
-        note: "Pembayaran tagihan rutin rumah.",
-        status: "APPROVED",
-      },
-      {
-        id: "demo-3",
-        title: "Pelunasan iuran Desember",
-        amount: 500_000,
-        type: "income",
-        date: "2026-12-16",
-        createdBy: "Rina Putri",
-        method: "Tunai",
-        note: "Setoran iuran kas bulanan Desember.",
-        status: "PENDING",
-      },
-    ],
-    monthlyTarget: 3_000_000,
-    contributionCycle: "monthly",
-  };
-}
-
-function sampleGroup(code: string): SharedGroup | null {
-  const definitions = {
-    "MELATI-7712": {
-      name: "Arisan Komplek Melati",
-      ownerName: "Rina Putri",
-      members: [
-        "Rina Putri",
-        "Dimas Wijaya",
-        "Sari Lestari",
-        "Agus Setiawan",
-        "Dewi Anggraini",
-        "Rudi Hartono",
-        "Lia Permata",
-        "Eko Pratama",
-        "Maya Putri",
-        "Fajar Hidayat",
-        "Sinta Mahendra",
-      ],
+async function groupApiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    cache: "no-store",
+    headers: {
+      ...(init?.body ? { "content-type": "application/json" } : {}),
+      ...init?.headers,
     },
-    "MAWAR-3041": {
-      name: "Patungan Kosan Mawar",
-      ownerName: "Dimas Wijaya",
-      members: [
-        "Dimas Wijaya",
-        "Bima Saputra",
-        "Rina Putri",
-        "Sari Lestari",
-        "Fajar Hidayat",
-      ],
-    },
-  } satisfies Record<string, { name: string; ownerName: string; members: string[] }>;
-
-  const definition = Object.entries(definitions).find(([sampleCode]) => sampleCode === code)?.[1];
-  if (!definition) return null;
-
-  return {
-    id: `demo-${code.toLowerCase()}`,
-    name: definition.name,
-    description: "Catatan kas bersama untuk anggota kelompok.",
-    joinCode: code,
-    ownerName: definition.ownerName,
-    role: "MEMBER",
-    currentUser: "",
-    members: definition.members.map((name, index) => ({
-      name,
-      contact: `${name.toLowerCase().replaceAll(" ", ".")}@contoh.id`,
-      role: index === 0 ? "ADMIN" : "MEMBER",
-    })),
-    transactions: [],
-    monthlyTarget: null,
-    contributionCycle: "anytime",
-  };
+  });
+  const payload = (await response.json().catch(() => null)) as
+    | { error?: string }
+    | T
+    | null;
+  if (!response.ok) {
+    const message =
+      payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+        ? payload.error
+        : "Permintaan Kas Bersama gagal. Silakan coba lagi.";
+    throw new Error(message);
+  }
+  if (!payload) throw new Error("Respons Kas Bersama tidak valid.");
+  return payload as T;
 }
 
 export function SharedCashView() {
   const [groups, setGroups] = useState<SharedGroup[]>([]);
+  const [currentUser, setCurrentUser] = useState<{ name: string; email: string } | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [page, setPage] = useState<GroupPage>("home");
   const [entryReturnPage, setEntryReturnPage] = useState<GroupPage>("group");
@@ -229,8 +163,28 @@ export function SharedCashView() {
   const [filter, setFilter] = useState<TransactionFilter>("all");
   const [notice, setNotice] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
-  const [createJoinCode, setCreateJoinCode] = useState("");
-  const [createMemberCount, setCreateMemberCount] = useState(1);
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    groupApiRequest<{ groups: SharedGroup[]; currentUser: { name: string; email: string } }>(
+      "/api/user/groups",
+    )
+      .then((result) => {
+        if (!active) return;
+        setGroups(result.groups);
+        setCurrentUser(result.currentUser);
+      })
+      .catch((error: unknown) => {
+        if (active) setNotice(error instanceof Error ? error.message : "Kas Bersama gagal dimuat.");
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -266,26 +220,21 @@ export function SharedCashView() {
     .filter((transaction) => transaction.type === "expense")
     .reduce((sum, transaction) => sum + transaction.amount, 0);
 
-  function saveGroup(nextGroup: SharedGroup) {
-    setGroups((current) =>
-      current.some((item) => item.id === nextGroup.id)
-        ? current.map((item) => item.id === nextGroup.id ? nextGroup : item)
-        : [...current, nextGroup],
+  async function refreshGroups(preferredGroupId = activeGroupId) {
+    const result = await groupApiRequest<{ groups: SharedGroup[]; currentUser: { name: string; email: string } }>(
+      "/api/user/groups",
     );
-    setActiveGroupId(nextGroup.id);
-  }
-
-  function updateActiveGroup(update: (current: SharedGroup) => SharedGroup) {
-    if (!activeGroupId) return;
-    setGroups((current) =>
-      current.map((item) => item.id === activeGroupId ? update(item) : item),
-    );
+    setGroups(result.groups);
+    setCurrentUser(result.currentUser);
+    if (preferredGroupId && result.groups.some((item) => item.id === preferredGroupId)) {
+      setActiveGroupId(preferredGroupId);
+    } else if (activeGroupId && !result.groups.some((item) => item.id === activeGroupId)) {
+      setActiveGroupId(null);
+    }
   }
 
   function openCreateGroup() {
     setNotice("");
-    setCreateJoinCode(`KSK-${Math.floor(1000 + Math.random() * 9000)}`);
-    setCreateMemberCount(1);
     setPage("create");
   }
 
@@ -299,79 +248,62 @@ export function SharedCashView() {
     setPage("entry");
   }
 
-  function getJoinPreview(code: string) {
-    const normalizedCode = normalizeInviteCode(code);
-    const existingGroup = groups.find((candidate) => candidate.joinCode === normalizedCode);
-    if (existingGroup) return existingGroup;
-    if (normalizedCode === "RUMAH-4829") return demoGroup();
-    return sampleGroup(normalizedCode);
+  async function getJoinPreview(code: string) {
+    const result = await groupApiRequest<{ group: GroupPreview }>(
+      `/api/user/groups/preview?code=${encodeURIComponent(code)}`,
+    );
+    return result.group;
   }
 
-  function createGroup(data: NewGroupData) {
-    const created: SharedGroup = {
-      id: crypto.randomUUID(),
-      name: data.name,
-      description: "Ruang kas bersama untuk keluarga dan rekan.",
-      joinCode: data.joinCode,
-      ownerName: "Nadya Pratama",
-      role: "ADMIN",
-      currentUser: "Nadya Pratama",
-      members: data.members,
-      transactions: [],
-      monthlyTarget: data.monthlyTarget,
-      contributionCycle: data.contributionCycle,
-      qris: null,
-      bankAccounts: [],
-    };
-    saveGroup(created);
-    setPage("home");
-    setNotice("Grup dibuat. Anda menjadi admin dan dapat membagikan kode undangan.");
+  async function createGroup(data: NewGroupData) {
+    try {
+      const result = await groupApiRequest<{ group: SharedGroup }>("/api/user/groups", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+      await refreshGroups(result.group.id);
+      setCopyNotice("");
+      setPage("group");
+      setNotice("Grup dibuat. Kode undangan siap dibagikan kepada anggota.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Grup gagal dibuat.");
+    }
   }
 
-  function joinGroup(data: JoinGroupData): string | null {
-    const target = getJoinPreview(data.code);
-    if (!target) return "Kode tidak ditemukan. Periksa kembali atau pilih salah satu kode contoh.";
-    if (groups.some((candidate) => candidate.id === target.id)) {
-      return "Anda sudah tergabung di kelompok ini.";
+  async function joinGroup(code: string): Promise<string | null> {
+    try {
+      const result = await groupApiRequest<{ groupId: string }>("/api/user/groups/join", {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+      await refreshGroups(result.groupId);
+      setPage("home");
+      setNotice("Berhasil bergabung. Catatan Anda akan menunggu konfirmasi admin grup.");
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Gagal bergabung ke grup.";
     }
-    if (target.members.some((member) => member.contact.toLowerCase() === data.email.trim().toLowerCase())) {
-      return "Email ini sudah terdaftar di kelompok tersebut.";
-    }
-
-    const joinedMember: Member = {
-      name: data.displayName.trim(),
-      contact: data.email.trim(),
-      role: "MEMBER",
-      note: data.note.trim() || undefined,
-    };
-    saveGroup({
-      ...target,
-      role: "MEMBER",
-      currentUser: joinedMember.name,
-      members: [...target.members, joinedMember],
-    });
-    setPage("home");
-    setNotice("Berhasil bergabung sebagai anggota. Catatan baru akan menunggu konfirmasi admin.");
-    return null;
   }
 
   function addTransaction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!group) return;
 
-    const currentUser = group.currentUser;
+    const targetGroupId = group.id;
     const form = event.currentTarget;
     const formData = new FormData(form);
-    const amount = Number(formData.get("amount"));
+    const rawAmount = parseRupiahInput(String(formData.get("amount")));
+    const amount = Number(rawAmount);
     const title = String(formData.get("title")).trim();
     const date = String(formData.get("date"));
     const type = String(formData.get("type")) as FlowType;
+    const category = String(formData.get("category") ?? "");
     const method = String(formData.get("method"));
     const note = String(formData.get("note")).trim();
     const proofFile = formData.get("proof");
 
-    if (!Number.isFinite(amount) || amount <= 0 || !title || !date) {
-      setNotice("Lengkapi judul, nominal, dan tanggal transaksi dengan benar.");
+    if (!Number.isFinite(amount) || amount <= 0 || !title || !date || !category) {
+      setNotice("Lengkapi judul, nominal, tanggal, dan kategori transaksi dengan benar.");
       return;
     }
     if (!isAdmin && (!(proofFile instanceof File) || proofFile.size === 0)) {
@@ -379,31 +311,32 @@ export function SharedCashView() {
       return;
     }
 
-    function saveTransaction(proof?: GroupTransaction["proof"]) {
-      const transaction: GroupTransaction = {
-        id: crypto.randomUUID(),
-        title,
-        amount,
-        type,
-        date,
-        createdBy: currentUser,
-        method,
-        note,
-        status: isAdmin ? "APPROVED" : "PENDING",
-        ...(proof ? { proof } : {}),
-      };
-
-      updateActiveGroup((current) => ({
-        ...current,
-        transactions: [transaction, ...current.transactions],
-      }));
-      setPage(entryReturnPage);
-      setNotice(
-        isAdmin
-          ? "Catatan disimpan dan langsung masuk ke buku kas."
-          : "Pengajuan terkirim. Saldo grup diperbarui setelah admin mengonfirmasi.",
-      );
-      form.reset();
+    async function saveTransaction(proof?: GroupTransaction["proof"]) {
+      try {
+        await groupApiRequest(`/api/user/groups/${targetGroupId}/transactions`, {
+          method: "POST",
+          body: JSON.stringify({
+            title,
+            amount: rawAmount,
+            date,
+            type,
+            category,
+            method,
+            note,
+            proof,
+          }),
+        });
+        await refreshGroups(targetGroupId);
+        setPage(entryReturnPage);
+        setNotice(
+          isAdmin
+            ? "Catatan disimpan dan langsung masuk ke buku kas."
+            : "Pengajuan terkirim. Saldo grup diperbarui setelah admin mengonfirmasi.",
+        );
+        form.reset();
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : "Catatan transaksi gagal disimpan.");
+      }
     }
 
     if (proofFile instanceof File && proofFile.size > 0) {
@@ -417,12 +350,12 @@ export function SharedCashView() {
       }
 
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         if (typeof reader.result !== "string") {
           setNotice("Bukti transaksi tidak dapat dibaca.");
           return;
         }
-        saveTransaction({ fileName: proofFile.name, imageDataUrl: reader.result });
+        await saveTransaction({ fileName: proofFile.name, imageDataUrl: reader.result });
       };
       reader.onerror = () => setNotice("Gagal membaca bukti transaksi. Coba pilih file lain.");
       reader.readAsDataURL(proofFile);
@@ -432,36 +365,20 @@ export function SharedCashView() {
     saveTransaction();
   }
 
-  function updateTransactionStatus(id: string, status: Exclude<ReviewStatus, "PENDING">, reviewNote: string) {
+  async function updateTransactionStatus(id: string, status: Exclude<ReviewStatus, "PENDING">, reviewNote: string) {
     if (!isAdmin) return;
-    updateActiveGroup((current) => ({
-      ...current,
-      transactions: current.transactions.map((transaction) =>
-        transaction.id === id ? { ...transaction, status, reviewNote } : transaction,
-      ),
-    }));
-    setSelectedTransaction(null);
-    setNotice(status === "APPROVED" ? "Catatan dikonfirmasi dan masuk ke saldo grup." : "Pengajuan ditolak.");
-  }
-
-  function simulateMemberRequest() {
-    if (!group || !isAdmin) return;
-    const transaction: GroupTransaction = {
-      id: crypto.randomUUID(),
-      title: "Contoh setoran iuran anggota",
-      amount: 500_000,
-      type: "income",
-      date: "2026-12-16",
-      createdBy: "Bima Saputra · contoh",
-      method: "Transfer",
-      note: "Pengajuan contoh untuk mencoba alur konfirmasi admin.",
-      status: "PENDING",
-    };
-    updateActiveGroup((current) => ({
-      ...current,
-      transactions: [transaction, ...current.transactions],
-    }));
-    setNotice("Pengajuan demo ditambahkan ke antrean konfirmasi.");
+    if (!group) return;
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}/transactions/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, reviewNote }),
+      });
+      await refreshGroups(group.id);
+      setSelectedTransaction(null);
+      setNotice(status === "APPROVED" ? "Catatan dikonfirmasi dan masuk ke saldo grup." : "Pengajuan ditolak.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Keputusan transaksi gagal disimpan.");
+    }
   }
 
   async function copyInviteCode() {
@@ -474,21 +391,84 @@ export function SharedCashView() {
     }
   }
 
-  function saveGroupSettings(event: FormEvent<HTMLFormElement>) {
+  async function resetInviteCode() {
+    if (!group || !isAdmin) return;
+    if (!window.confirm("Kode lama langsung tidak berlaku. Buat kode undangan baru?")) return;
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}/invitation-code`, { method: "POST" });
+      await refreshGroups(group.id);
+      setCopyNotice("");
+      setNotice("Kode undangan berhasil direset. Bagikan kode baru kepada anggota.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Kode undangan gagal direset.");
+    }
+  }
+
+  async function removeGroupMember(userId: string, memberName: string) {
+    if (!group || !isAdmin) return;
+    if (!window.confirm(`Keluarkan ${memberName} dari grup?`)) return;
+    try {
+      await groupApiRequest(
+        `/api/user/groups/${group.id}/members/${encodeURIComponent(userId)}`,
+        { method: "DELETE" },
+      );
+      await refreshGroups(group.id);
+      setNotice(`${memberName} dikeluarkan dari grup.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Anggota gagal dikeluarkan.");
+    }
+  }
+
+  async function saveGroupSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!group || !isAdmin) return;
     const formData = new FormData(event.currentTarget);
     const name = String(formData.get("groupName")).trim();
     const description = String(formData.get("description")).trim();
+    const monthlyTarget = parseRupiahInput(String(formData.get("monthlyTarget")));
+    const frequency = String(formData.get("billingFrequency")) as BillingFrequency;
+    let billingSchedule: GroupBillingSchedule;
+    if (frequency === "NONE") {
+      billingSchedule = { frequency: "NONE" };
+    } else if (frequency === "DAILY") {
+      billingSchedule = { frequency: "DAILY" };
+    } else if (frequency === "WEEKLY" || frequency === "CUSTOM_WEEKLY") {
+      billingSchedule = {
+        frequency,
+        weekdays: formData.getAll("billingWeekdays").map(Number),
+      };
+    } else if (frequency === "MONTHLY") {
+      billingSchedule = {
+        frequency,
+        dayOfMonth: Number(formData.get("billingDayOfMonth")),
+      };
+    } else {
+      setNotice("Pilih jadwal tagihan yang valid.");
+      return;
+    }
     if (!name) {
       setNotice("Nama grup wajib diisi.");
       return;
     }
-    updateActiveGroup((current) => ({ ...current, name, description }));
-    setNotice("Informasi grup berhasil diperbarui.");
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name,
+          description,
+          monthlyTarget: monthlyTarget || null,
+          contributionCycle: monthlyTarget ? "monthly" : "anytime",
+          billingSchedule,
+        }),
+      });
+      await refreshGroups(group.id);
+      setNotice("Informasi grup berhasil diperbarui.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Informasi grup gagal diperbarui.");
+    }
   }
 
-  function addGroupBankAccount(data: Omit<BankAccount, "id">): string | null {
+  async function addGroupBankAccount(data: Omit<BankAccount, "id">): Promise<string | null> {
     if (!group || !isAdmin) return "Hanya admin grup yang dapat mengatur rekening.";
 
     const bankName = data.bankName.trim();
@@ -503,33 +483,60 @@ export function SharedCashView() {
       return "Nomor rekening tersebut sudah ditambahkan.";
     }
 
-    const account: BankAccount = {
-      id: crypto.randomUUID(),
-      bankName,
-      accountNumber,
-      accountHolder,
-    };
-    updateActiveGroup((current) => ({
-      ...current,
-      bankAccounts: [...(current.bankAccounts ?? []), account],
-    }));
-    setNotice("Rekening grup berhasil ditambahkan.");
-    return null;
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          bankAccounts: [
+            ...(group.bankAccounts ?? []).map(({ bankName: name, accountNumber: number, accountHolder: holder }) => ({
+              bankName: name,
+              accountNumber: number,
+              accountHolder: holder,
+            })),
+            { bankName, accountNumber, accountHolder },
+          ],
+        }),
+      });
+      await refreshGroups(group.id);
+      setNotice("Rekening grup berhasil ditambahkan.");
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Rekening grup gagal ditambahkan.";
+    }
   }
 
-  function removeGroupBankAccount(id: string) {
+  async function removeGroupBankAccount(id: string) {
     if (!group || !isAdmin) return;
-    updateActiveGroup((current) => ({
-      ...current,
-      bankAccounts: (current.bankAccounts ?? []).filter((account) => account.id !== id),
-    }));
-    setNotice("Rekening grup dihapus.");
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          bankAccounts: (group.bankAccounts ?? [])
+            .filter((account) => account.id !== id)
+            .map(({ bankName, accountNumber, accountHolder }) => ({ bankName, accountNumber, accountHolder })),
+        }),
+      });
+      await refreshGroups(group.id);
+      setNotice("Rekening grup dihapus.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Rekening grup gagal dihapus.");
+    }
   }
 
-  function saveGroupQris(qris: GroupQris) {
-    if (!group || !isAdmin) return;
-    updateActiveGroup((current) => ({ ...current, qris }));
-    setNotice("QRIS pembayaran grup diperbarui.");
+  async function saveGroupQris(qris: GroupQris | null): Promise<boolean> {
+    if (!group || !isAdmin) return false;
+    try {
+      await groupApiRequest(`/api/user/groups/${group.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ qris }),
+      });
+      await refreshGroups(group.id);
+      setNotice(qris ? "QRIS pembayaran grup diperbarui." : "QRIS pembayaran grup dihapus.");
+      return true;
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "QRIS grup gagal diperbarui.");
+      return false;
+    }
   }
 
   return (
@@ -580,16 +587,16 @@ export function SharedCashView() {
                   </button>
                   <div className="min-w-0">
                     <h1 className="truncate text-2xl font-bold tracking-[-0.05em] text-[#1c1b1b] sm:text-2xl">
-                      <span className="hidden sm:inline">Buat Kelompok &amp; Anggota</span>
-                      <span className="sm:hidden">Buat Anggota</span>
+                      <span className="hidden sm:inline">Buat Kelompok Kas</span>
+                      <span className="sm:hidden">Buat Kelompok</span>
                     </h1>
                     <p className="hidden text-sm text-[#444749] sm:block">
-                      Tambahkan nama kelompok dan daftarkan anggota untuk mulai mencatat kas bersama.
+                      Buat ruang kas dan bagikan kode undangan agar anggota dapat bergabung.
                     </p>
                   </div>
                 </div>
                 <span className="shrink-0 rounded-full bg-[#a0f5c1] px-2.5 py-1 font-mono text-[11px] text-[#002111] lg:hidden">
-                  {createMemberCount} Anggota
+                  Admin grup
                 </span>
               </>
             ) : page === "join" ? (
@@ -739,7 +746,7 @@ export function SharedCashView() {
                 </div>
                 <span className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-[#c4c7c9] bg-white px-3 py-2 text-[10px] font-medium text-[#444749]">
                   <Icon className="size-3.5" name="shield" />
-                  Demo lokal · data tidak tersimpan
+                  Data tersimpan dengan aman
                 </span>
               </>
             )}
@@ -747,14 +754,18 @@ export function SharedCashView() {
         </header>
 
         <main className={`mx-auto flex w-full max-w-[1500px] flex-1 ${
-          page === "home" && groups.length === 0
+          page === "home" && (groups.length === 0 || isLoading)
             ? "items-center justify-center px-4 py-6 sm:px-8 lg:px-10"
             : page === "create" || page === "join"
               ? ""
             : "px-5 pb-24 pt-7 sm:px-8 sm:pt-9 lg:px-10 lg:pb-12"
         }`}>
           {page === "home" ? (
-            groups.length > 0 ? (
+            isLoading ? (
+              <div aria-live="polite" className="py-12 text-center text-sm text-[#747779]">
+                Memuat kas bersama...
+              </div>
+            ) : groups.length > 0 ? (
               <GroupDirectory
                 groups={groups}
                 onCreate={openCreateGroup}
@@ -789,7 +800,7 @@ export function SharedCashView() {
                         type="button"
                       >
                         <Icon className="size-[18px]" name="users" />
-                        Buat Anggota
+                        Buat Kelompok
                       </button>
                       <button
                         className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[#c4c7c9] bg-white px-5 py-3 text-sm font-semibold text-[#1c1b1b] transition hover:bg-[#f1edec] sm:w-auto"
@@ -802,15 +813,11 @@ export function SharedCashView() {
                     </div>
                   </div>
                 </div>
-                <p className="mt-5 text-center text-[10px] leading-5 text-[#747779]">
-                  Prototipe tampilan: buat/join dan kode grup hanya berlaku selama halaman terbuka.
-                </p>
               </section>
             )
           ) : page === "create" ? (
             <CreateGroupPage
-              joinCode={createJoinCode}
-              onMemberCountChange={setCreateMemberCount}
+              owner={currentUser}
               onCreate={createGroup}
             />
           ) : page === "join" ? (
@@ -836,6 +843,9 @@ export function SharedCashView() {
               onCopyCode={copyInviteCode}
               onDeleteBankAccount={removeGroupBankAccount}
               onOpenTransaction={setSelectedTransaction}
+              onRemoveQris={() => saveGroupQris(null)}
+              onRemoveMember={removeGroupMember}
+              onResetInviteCode={resetInviteCode}
               onSaveGroupSettings={saveGroupSettings}
               onSaveQris={saveGroupQris}
               pendingTransactions={pendingTransactions}
@@ -861,7 +871,6 @@ export function SharedCashView() {
                 if (isAdmin) setPage("admin");
               }}
               onSelectTransaction={setSelectedTransaction}
-              onSimulateRequest={simulateMemberRequest}
               onSwitchGroup={(id) => {
                 setActiveGroupId(id);
                 setFilter("all");
@@ -873,10 +882,10 @@ export function SharedCashView() {
             />
           ) : null}
 
-          {notice && (page === "home" || page === "group" || page === "admin" || page === "entry") && (
-            <div className="fixed bottom-20 left-1/2 z-40 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 rounded-xl border border-[#d6e3d5] bg-white px-4 py-3 text-xs leading-5 text-[#315d3b] shadow-lg sm:bottom-6">
+          {notice && (
+            <div aria-live="polite" className="fixed bottom-20 left-1/2 z-40 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 rounded-xl border border-[#c4c7c9] bg-white px-4 py-3 text-xs leading-5 text-[#444749] shadow-lg sm:bottom-6" role="status">
               <div className="flex items-start gap-2">
-                <Icon className="mt-0.5 size-4 shrink-0" name="check" />
+                <Icon className="mt-0.5 size-4 shrink-0" name="layers" />
                 <p>{notice}</p>
                 <button aria-label="Tutup notifikasi" className="ml-auto text-[#777a71]" onClick={() => setNotice("")} type="button">
                   <Icon className="size-4" name="close" />
@@ -1098,9 +1107,6 @@ function GroupDirectory({
           Buat kelompok
         </button>
       </div>
-      <p className="mt-5 text-center text-[10px] leading-5 text-[#747779]">
-        Prototipe tampilan: data grup dan transaksi hanya berlaku selama halaman terbuka.
-      </p>
     </section>
   );
 }
@@ -1144,7 +1150,7 @@ function GroupDirectoryCard({
         <div className="min-w-0">
           <h3 className="truncate text-base font-bold tracking-[-0.03em]">{group.name}</h3>
           <p className="mt-1 truncate font-mono text-[10px] tracking-wide text-[#747779]">
-            KODE · {group.joinCode}
+            {group.role === "ADMIN" ? `KODE · ${group.joinCode}` : `Dikelola ${group.ownerName}`}
           </p>
         </div>
       </div>
@@ -1200,66 +1206,30 @@ function GroupDirectoryCard({
 }
 
 function CreateGroupPage({
-  joinCode,
+  owner: ownerProfile,
   onCreate,
-  onMemberCountChange,
 }: {
-  joinCode: string;
+  owner: { name: string; email: string } | null;
   onCreate: (data: NewGroupData) => void;
-  onMemberCountChange: (count: number) => void;
 }) {
   const [groupName, setGroupName] = useState("Rumah & Harian");
-  const [memberName, setMemberName] = useState("");
-  const [memberContact, setMemberContact] = useState("");
-  const [memberRole, setMemberRole] = useState<Exclude<MemberRole, "ADMIN">>("MEMBER");
-  const [members, setMembers] = useState<Member[]>([]);
-  const [monthlyTarget, setMonthlyTarget] = useState("3000000");
+  const [monthlyTarget, setMonthlyTarget] = useState(formatRupiahInput("3000000"));
   const [contributionCycle, setContributionCycle] = useState<ContributionCycle>("monthly");
-  const [memberError, setMemberError] = useState("");
-  const [createError, setCreateError] = useState("");
 
   const owner: Member = {
-    name: "Nadya Pratama",
-    contact: "nadya.pratama@kasku.id",
+    name: ownerProfile?.name ?? "Akun Anda",
+    contact: ownerProfile?.email ?? "",
     role: "ADMIN",
   };
-  const listedMembers = [owner, ...members];
-  const displayedCode = joinCode || "KSK-4829";
+  const listedMembers = [owner];
   const presets = ["Rumah & Harian", "Patungan Kosan", "Liburan Akhir Tahun", "Kas Komunitas"];
-
-  function addMember() {
-    const name = memberName.trim();
-    const contact = memberContact.trim();
-    if (!name || !contact) {
-      setMemberError("Lengkapi nama dan email atau nomor WhatsApp anggota.");
-      return;
-    }
-    if (listedMembers.some((member) => member.contact.toLowerCase() === contact.toLowerCase())) {
-      setMemberError("Kontak ini sudah terdaftar di kelompok.");
-      return;
-    }
-
-    setMembers((current) => [...current, { name, contact, role: memberRole }]);
-    onMemberCountChange(members.length + 2);
-    setMemberName("");
-    setMemberContact("");
-    setMemberRole("MEMBER");
-    setMemberError("");
-    setCreateError("");
-  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (members.length === 0) {
-      setCreateError("Tambahkan minimal satu anggota lain untuk membuat kelompok.");
-      return;
-    }
-
-    const target = Number(monthlyTarget);
+    const target = Number(parseRupiahInput(monthlyTarget));
     onCreate({
       name: groupName.trim(),
-      joinCode: displayedCode,
-      members: listedMembers,
+      description: "Ruang kas bersama untuk keluarga dan rekan.",
       monthlyTarget: Number.isFinite(target) && target > 0 ? target : null,
       contributionCycle,
     });
@@ -1339,71 +1309,17 @@ function CreateGroupPage({
         </section>
 
         <section className="flex flex-col gap-4 rounded-xl border border-[#c4c7c9] bg-white p-4 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#1c1b1b]">2. Tambah Anggota</h2>
-            <span className="font-mono text-[10px] text-[#444749]">MIN. 1 ANGGOTA LAIN</span>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-2" htmlFor="member-name">
-              <span className="text-xs font-semibold text-[#444749]">Nama Lengkap Anggota</span>
-              <input
-                className="auth-input"
-                id="member-name"
-                maxLength={80}
-                onChange={(event) => setMemberName(event.target.value)}
-                placeholder="Contoh: Dimas Wijaya"
-                value={memberName}
-              />
-            </label>
-            <label className="flex flex-col gap-2" htmlFor="member-contact">
-              <span className="text-xs font-semibold text-[#444749]">Email atau No. WhatsApp</span>
-              <input
-                className="auth-input"
-                id="member-contact"
-                maxLength={120}
-                onChange={(event) => setMemberContact(event.target.value)}
-                placeholder="dimas@contoh.id"
-                value={memberContact}
-              />
-            </label>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <label className="flex flex-col gap-2" htmlFor="member-role">
-              <span className="text-xs font-semibold text-[#444749]">Peran di Kelompok</span>
-              <select
-                className="auth-input"
-                id="member-role"
-                onChange={(event) => setMemberRole(event.currentTarget.value === "TREASURER" ? "TREASURER" : "MEMBER")}
-                value={memberRole}
-              >
-                <option value="MEMBER">Anggota (Catat &amp; Lihat)</option>
-                <option value="TREASURER">Bendahara (Kelola Iuran)</option>
-              </select>
-            </label>
-            <button
-              className="inline-flex items-center justify-center gap-2 rounded-full border border-black bg-white px-5 py-3 text-sm font-semibold text-black transition hover:bg-[#f6f3f2]"
-              onClick={addMember}
-              type="button"
-            >
-              <Icon className="size-4" name="users" />
-              Tambah ke Daftar
-            </button>
-          </div>
-          {memberError && <p aria-live="polite" className="text-xs text-[#ba1a1a]" role="alert">{memberError}</p>}
-        </section>
-
-        <section className="hidden flex-col gap-4 rounded-xl border border-[#c4c7c9] bg-white p-4 sm:p-6 lg:flex">
-          <h2 className="text-sm font-semibold text-[#1c1b1b]">3. Aturan Iuran Bulanan (Opsional)</h2>
+          <h2 className="text-sm font-semibold text-[#1c1b1b]">2. Aturan Iuran (Opsional)</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-2" htmlFor="monthly-target">
-              <span className="text-xs font-semibold text-[#444749]">Target Setoran / Anggota</span>
+              <span className="text-xs font-semibold text-[#444749]">Target Iuran Bulanan / Anggota (Rp)</span>
               <input
                 className="auth-input"
                 id="monthly-target"
-                min="1"
-                onChange={(event) => setMonthlyTarget(event.target.value)}
-                placeholder="Contoh: 3000000"
-                type="number"
+                inputMode="numeric"
+                onChange={(event) => setMonthlyTarget(formatRupiahInput(event.target.value))}
+                placeholder="Contoh: 3.000.000"
+                type="text"
                 value={monthlyTarget}
               />
             </label>
@@ -1421,11 +1337,9 @@ function CreateGroupPage({
             </label>
           </div>
           <div className="flex flex-col gap-3 border-t border-[#c4c7c9] pt-4 sm:flex-row sm:items-center sm:justify-between">
-            {createError ? (
-              <p aria-live="polite" className="text-xs text-[#ba1a1a]" role="alert">{createError}</p>
-            ) : (
-              <p className="text-xs text-[#444749]">Tambahkan minimal satu anggota lain sebelum menyimpan.</p>
-            )}
+            <p className="text-xs leading-5 text-[#444749]">
+              Anda menjadi admin grup. Anggota lain bergabung sendiri menggunakan kode undangan setelah grup dibuat.
+            </p>
             <button
               className="ml-auto w-full rounded-full bg-black px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#313030] sm:w-auto"
               type="submit"
@@ -1435,29 +1349,19 @@ function CreateGroupPage({
           </div>
         </section>
 
-        <section className="rounded-xl border border-[#c4c7c9] bg-white p-4 lg:hidden">
-          <div className="mb-1 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-[#1c1b1b]">Daftar Anggota</h2>
-            <span className="font-mono text-[10px] text-[#444749]">LIVE</span>
-          </div>
-          {memberList(true)}
-        </section>
-
         <div className="lg:hidden">
-          {createError && <p aria-live="polite" className="mb-3 text-center text-xs text-[#ba1a1a]" role="alert">{createError}</p>}
           <button className="w-full rounded-full bg-black px-6 py-3 text-sm font-semibold text-white" type="submit">
             Simpan &amp; Buat Kelompok
           </button>
-          <p className="mt-2 text-center text-[10px] text-[#444749]">Minimal satu anggota lain harus ditambahkan.</p>
         </div>
       </div>
 
       <aside className="hidden min-w-0 flex-col gap-4 lg:col-span-5 lg:flex">
         <article className="flex flex-col gap-4 rounded-xl bg-[#1a1c1d] p-6 text-white">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[10px] tracking-wide text-[#c4c7c9]">PRATINJAU KELOMPOK</span>
+            <span className="font-mono text-[10px] tracking-wide text-[#c4c7c9]">ADMIN GRUP</span>
             <span className="rounded-full bg-[#a0f5c1] px-2 py-1 font-mono text-[10px] text-[#002111]">
-              {listedMembers.length} Anggota
+              {listedMembers.length} Admin
             </span>
           </div>
           <h2 className="break-words text-xl font-bold tracking-[-0.04em]">
@@ -1465,16 +1369,15 @@ function CreateGroupPage({
           </h2>
           <div className="flex items-center justify-between gap-3 rounded-lg bg-[#2a2a2a] p-4">
             <div>
-              <span className="block font-mono text-[9px] text-[#c4c7c9]">KODE UNDANGAN OTOMATIS</span>
-              <span className="mt-1 block font-mono text-base font-semibold tracking-wider">{displayedCode}</span>
+              <span className="block font-mono text-[9px] text-[#c4c7c9]">KODE UNDANGAN</span>
+              <span className="mt-1 block font-mono text-base font-semibold tracking-wider">Dibuat setelah disimpan</span>
             </div>
             <Icon className="size-5 text-[#84d8a6]" name="users" />
           </div>
         </article>
         <section className="rounded-xl border border-[#c4c7c9] bg-white p-5">
           <div className="mb-1 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-[#1c1b1b]">Daftar Anggota Terdaftar</h2>
-            <span className="font-mono text-[10px] text-[#444749]">LIVE</span>
+            <h2 className="text-sm font-semibold text-[#1c1b1b]">Pemilik Grup</h2>
           </div>
           {memberList()}
         </section>
@@ -1487,64 +1390,34 @@ function JoinGroupPage({
   onJoin,
   onLookup,
 }: {
-  onJoin: (data: JoinGroupData) => string | null;
-  onLookup: (code: string) => SharedGroup | null;
+  onJoin: (code: string) => Promise<string | null>;
+  onLookup: (code: string) => Promise<GroupPreview>;
 }) {
-  const [code, setCode] = useState("RUMAH-4829");
-  const [preview, setPreview] = useState<SharedGroup | null>(() => onLookup("RUMAH-4829"));
-  const [displayName, setDisplayName] = useState("Nadya Pratama");
-  const [email, setEmail] = useState("nadya.pratama@kasku.id");
-  const [note, setNote] = useState("");
+  const [code, setCode] = useState("");
+  const [preview, setPreview] = useState<GroupPreview | null>(null);
   const [error, setError] = useState("");
-  const quickCodes = [
-    { code: "RUMAH-4829", label: "RUMAH-4829" },
-    { code: "MELATI-7712", label: "MELATI-7712" },
-    { code: "MAWAR-3041", label: "MAWAR-3041" },
-  ];
 
-  function lookupGroup(nextCode = code) {
-    const normalizedCode = normalizeInviteCode(nextCode);
+  async function lookupGroup(nextCode = code) {
+    const normalizedCode = nextCode.trim().toUpperCase();
     setCode(normalizedCode);
-    const found = onLookup(normalizedCode);
-    setPreview(found);
-    setError(found ? "" : "Kode undangan tidak ditemukan. Periksa kembali atau pilih kode contoh.");
+    setPreview(null);
+    setError("");
+    try {
+      setPreview(await onLookup(normalizedCode));
+    } catch (lookupError) {
+      setError(lookupError instanceof Error ? lookupError.message : "Kode undangan tidak ditemukan.");
+    }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!preview) {
       setError("Periksa kode undangan sebelum bergabung.");
       return;
     }
 
-    const joinError = onJoin({ code, displayName, email, note });
+    const joinError = await onJoin(code);
     if (joinError) setError(joinError);
-  }
-
-  function membersList() {
-    if (!preview) {
-      return <p className="py-4 text-xs text-[#747779]">Periksa kode untuk melihat anggota kelompok.</p>;
-    }
-
-    return (
-      <ul className="divide-y divide-[#c4c7c9]">
-        {preview.members.map((member) => (
-          <li className="flex items-center justify-between gap-2 py-3" key={member.contact}>
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#f1edec] text-xs font-semibold text-[#1c1b1b]">
-                {member.name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()}
-              </span>
-              <span className="truncate text-xs font-semibold text-[#1c1b1b]">{member.name}</span>
-            </span>
-            <span className={`shrink-0 rounded-full px-2 py-1 font-mono text-[9px] ${
-              member.role === "ADMIN" ? "bg-[#f1edec] text-[#1c1b1b]" : "bg-[#f6f3f2] text-[#444749]"
-            }`}>
-              {member.role === "ADMIN" ? "ADMIN" : member.role === "TREASURER" ? "BENDAHARA" : "ANGGOTA"}
-            </span>
-          </li>
-        ))}
-      </ul>
-    );
   }
 
   function previewCard(compact = false) {
@@ -1555,7 +1428,7 @@ function JoinGroupPage({
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] tracking-wide text-[#c4c7c9]">KELOMPOK DITEMUKAN</span>
           <span className="rounded-full bg-[#a0f5c1] px-2 py-1 font-mono text-[10px] text-[#002111]">
-            {preview ? `${preview.members.length + 1} Anggota` : "Belum dicek"}
+            {preview ? `${preview.memberCount} Anggota` : "Belum dicek"}
           </span>
         </div>
         <h2 className={`break-words font-bold tracking-[-0.04em] ${
@@ -1594,7 +1467,7 @@ function JoinGroupPage({
           </div>
           <div className="flex flex-col gap-2">
             <label className="text-xs font-semibold text-[#444749]" htmlFor="join-code">
-              Kode atau Tautan Kelompok
+              Kode Undangan
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -1606,7 +1479,7 @@ function JoinGroupPage({
                   setPreview(null);
                   setError("");
                 }}
-                placeholder="Contoh: RUMAH-4829"
+                placeholder="Contoh: KSK-A1B2C3D4E5"
                 required
                 value={code}
               />
@@ -1619,65 +1492,18 @@ function JoinGroupPage({
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-[11px] text-[#444749]">Contoh cepat:</span>
-            {quickCodes.map(({ code: sampleCode, label }) => (
-              <button
-                className={`rounded-full border px-3 py-1.5 font-mono text-[10px] transition ${
-                  sampleCode === "MAWAR-3041" ? "hidden sm:inline-flex" : "inline-flex"
-                } border-[#c4c7c9] bg-[#f6f3f2] text-[#1c1b1b] hover:border-black`}
-                key={sampleCode}
-                onClick={() => lookupGroup(sampleCode)}
-                type="button"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           {error && <p aria-live="polite" className="text-xs text-[#ba1a1a]" role="alert">{error}</p>}
         </section>
 
         <div className="lg:hidden">{previewCard(true)}</div>
 
         <section className="flex flex-col gap-4 rounded-xl border border-[#c4c7c9] bg-white p-4 sm:p-6">
-          <h2 className="text-sm font-semibold text-[#1c1b1b]">2. Identitas Anda di Kelompok</h2>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-2" htmlFor="join-display-name">
-              <span className="text-xs font-semibold text-[#444749]">Nama Tampilan</span>
-              <input
-                autoComplete="name"
-                className="auth-input"
-                id="join-display-name"
-                maxLength={80}
-                onChange={(event) => setDisplayName(event.target.value)}
-                required
-                value={displayName}
-              />
-            </label>
-            <label className="flex flex-col gap-2" htmlFor="join-email">
-              <span className="text-xs font-semibold text-[#444749]">Email Akun</span>
-              <input
-                autoComplete="email"
-                className="auth-input"
-                id="join-email"
-                onChange={(event) => setEmail(event.target.value)}
-                required
-                type="email"
-                value={email}
-              />
-            </label>
+          <div className="rounded-xl bg-[#f6f3f2] p-4">
+            <p className="text-xs font-semibold text-[#1c1b1b]">Bergabung sendiri dengan kode undangan</p>
+            <p className="mt-1 text-[11px] leading-5 text-[#747779]">
+              Minta kode dari admin grup, lalu gunakan akun OTW terverifikasi Anda untuk bergabung.
+            </p>
           </div>
-          <label className="flex flex-col gap-2" htmlFor="join-note">
-            <span className="text-xs font-semibold text-[#444749]">Catatan Singkat (Opsional)</span>
-            <input
-              className="auth-input"
-              id="join-note"
-              maxLength={160}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder="Contoh: Ikut patungan bulanan mulai Desember"
-              value={note}
-            />
-          </label>
           <div className="flex justify-end border-t border-[#c4c7c9] pt-4">
             <button
               className="w-full rounded-full bg-black px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#313030] sm:w-auto"
@@ -1691,10 +1517,6 @@ function JoinGroupPage({
 
       <aside className="hidden min-w-0 flex-col gap-4 lg:col-span-5 lg:flex">
         {previewCard()}
-        <section className="rounded-xl border border-[#c4c7c9] bg-white p-5">
-          <h2 className="mb-1 text-sm font-semibold text-[#1c1b1b]">Anggota di Kelompok Ini</h2>
-          {membersList()}
-        </section>
       </aside>
     </form>
   );
@@ -1714,7 +1536,6 @@ function GroupWorkspace({
   onJoinGroup,
   onOpenSettings,
   onSelectTransaction,
-  onSimulateRequest,
   onSwitchGroup,
   pendingTransactions,
   transactions,
@@ -1732,17 +1553,18 @@ function GroupWorkspace({
   onJoinGroup: () => void;
   onOpenSettings: () => void;
   onSelectTransaction: (transaction: GroupTransaction) => void;
-  onSimulateRequest: () => void;
   onSwitchGroup: (id: string) => void;
   pendingTransactions: GroupTransaction[];
   transactions: GroupTransaction[];
 }) {
   const balance = income - expense;
+  const currentMonth = getJakartaDateParts(new Date()).isoDate.slice(0, 7);
   const memberContributions = group.members.map((member) => {
     const memberTransactions = group.transactions.filter(
       (transaction) =>
         transaction.status === "APPROVED" &&
-        (transaction.createdBy === member.name || transaction.createdBy.startsWith(`${member.name} ·`)),
+        transaction.date.startsWith(currentMonth) &&
+        transaction.createdByContact === member.contact,
     );
     const memberIncome = memberTransactions
       .filter((transaction) => transaction.type === "income")
@@ -1750,7 +1572,7 @@ function GroupWorkspace({
     const memberExpense = memberTransactions
       .filter((transaction) => transaction.type === "expense")
       .reduce((total, transaction) => total + transaction.amount, 0);
-    const target = group.contributionCycle === "monthly" ? group.monthlyTarget : null;
+    const target = group.monthlyTarget;
     const remaining = target === null ? null : Math.max(0, target - memberIncome);
 
     return { member, memberIncome, memberExpense, remaining };
@@ -1819,7 +1641,7 @@ function GroupWorkspace({
           <p className="text-xs leading-5 text-[#747779]">{group.description}</p>
           <p className="text-[10px] text-[#85877f]">
             {group.monthlyTarget !== null
-              ? `Target iuran ${formatMoney(group.monthlyTarget)} per anggota · ${group.contributionCycle === "monthly" ? "Setiap bulan" : "Bebas / kapan saja"}`
+              ? `Target iuran bulanan ${formatMoney(group.monthlyTarget)} per anggota · ${formatBillingSchedule(group.billingSchedule)}`
               : `Dikelola ${group.ownerName} · catatan anggota perlu konfirmasi admin`}
           </p>
         </div>
@@ -1882,7 +1704,7 @@ function GroupWorkspace({
           <div>
             <h2 className="text-sm font-semibold tracking-[-0.03em]">Status Iuran Anggota</h2>
             <p className="mt-1 text-[10px] leading-4 text-[#85877f]">
-              {group.monthlyTarget !== null && group.contributionCycle === "monthly"
+              {group.monthlyTarget !== null
                 ? `Target ${formatMoney(group.monthlyTarget)} per anggota`
                 : "Setoran dan pengeluaran berdasarkan catatan yang disetujui"}
             </p>
@@ -1902,7 +1724,15 @@ function GroupWorkspace({
                   <span className="min-w-0">
                     <span className="block truncate text-xs font-semibold text-[#3d403a]">{member.name}</span>
                     <span className="mt-0.5 block text-[9px] uppercase tracking-[0.08em] text-[#85877f]">
-                      {member.role === "ADMIN" ? "Admin grup" : member.role === "TREASURER" ? "Bendahara" : "Anggota"}
+                      {member.role === "OWNER"
+                        ? "Pemilik grup"
+                        : member.role === "ADMIN"
+                          ? "Admin grup"
+                          : member.role === "VIEWER"
+                            ? "Lihat saja"
+                            : member.role === "TREASURER"
+                              ? "Bendahara"
+                              : "Anggota"}
                     </span>
                   </span>
                 </span>
@@ -1946,24 +1776,32 @@ function GroupWorkspace({
               <h2 className="text-base font-semibold tracking-[-0.03em]">Riwayat Catatan Bersama</h2>
               <p className="mt-1 text-xs text-[#85877f]">Pilih catatan untuk melihat detail dan statusnya.</p>
             </div>
-            <div aria-label="Filter catatan grup" className="flex w-fit rounded-full border border-[#e8e5de] bg-[#f8f7f4] p-1">
-              {([
-                ["all", "Semua"],
-                ["income", "Masuk"],
-                ["expense", "Keluar"],
-              ] as const).map(([value, label]) => (
-                <button
-                  aria-pressed={filter === value}
-                  className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
-                    filter === value ? "bg-white text-[#191a18] shadow-sm" : "text-[#777a71] hover:text-[#191a18]"
-                  }`}
-                  key={value}
-                  onClick={() => onChangeFilter(value)}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                className="inline-flex items-center justify-center rounded-full border border-[#c4c7c9] bg-white px-3 py-2 text-[10px] font-semibold text-[#363934] transition hover:bg-[#f1edec]"
+                href={`/api/user/groups/${group.id}/export`}
+              >
+                Ekspor Excel
+              </a>
+              <div aria-label="Filter catatan grup" className="flex w-fit rounded-full border border-[#e8e5de] bg-[#f8f7f4] p-1">
+                {([
+                  ["all", "Semua"],
+                  ["income", "Masuk"],
+                  ["expense", "Keluar"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    aria-pressed={filter === value}
+                    className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
+                      filter === value ? "bg-white text-[#191a18] shadow-sm" : "text-[#777a71] hover:text-[#191a18]"
+                    }`}
+                    key={value}
+                    onClick={() => onChangeFilter(value)}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <div className="divide-y divide-[#efede8] border-t border-[#efede8] sm:hidden">
@@ -1977,7 +1815,7 @@ function GroupWorkspace({
                 <span className="min-w-0">
                   <span className="block truncate text-xs font-semibold text-[#363934]">{transaction.title}</span>
                   <span className="mt-1 block truncate text-[10px] text-[#85877f]">
-                    Oleh {transaction.createdBy} · {formatDate(transaction.date)}
+                    {transaction.category} · Oleh {transaction.createdBy} · {formatDate(transaction.date)}
                   </span>
                   <span className="mt-1.5 block"><StatusBadge status={transaction.status} /></span>
                 </span>
@@ -2010,7 +1848,9 @@ function GroupWorkspace({
                       <button className="text-left text-xs font-medium text-[#363934] hover:text-[#0d6c44]" onClick={() => onSelectTransaction(transaction)} type="button">
                         {transaction.title}
                       </button>
-                      <p className="mt-1 text-[10px] text-[#90928a]">{transaction.type === "income" ? "Kas masuk" : "Kas keluar"}</p>
+                      <p className="mt-1 text-[10px] text-[#90928a]">
+                        {transaction.type === "income" ? "Kas masuk" : "Kas keluar"} · {transaction.category}
+                      </p>
                     </td>
                     <td className="whitespace-nowrap px-3 py-4 text-[11px] text-[#777a71]">{transaction.createdBy}</td>
                     <td className="px-3 py-4"><StatusBadge status={transaction.status} /></td>
@@ -2054,9 +1894,17 @@ function GroupWorkspace({
                     {member.note && <span className="mt-0.5 block truncate text-[10px] text-[#92948c]">{member.note}</span>}
                   </span>
                   <span className={`text-[9px] font-semibold uppercase tracking-[0.08em] ${
-                    member.role === "ADMIN" ? "text-[#0d6c44]" : "text-[#85877f]"
+                    member.role === "OWNER" || member.role === "ADMIN" ? "text-[#0d6c44]" : "text-[#85877f]"
                   }`}>
-                    {member.role === "ADMIN" ? "Admin grup" : member.role === "TREASURER" ? "Bendahara" : "Anggota"}
+                    {member.role === "OWNER"
+                      ? "Pemilik grup"
+                      : member.role === "ADMIN"
+                        ? "Admin grup"
+                        : member.role === "VIEWER"
+                          ? "Lihat saja"
+                          : member.role === "TREASURER"
+                            ? "Bendahara"
+                            : "Anggota"}
                   </span>
                 </div>
               ))}
@@ -2088,7 +1936,9 @@ function GroupWorkspace({
                   >
                     <span className="min-w-0">
                       <span className="block truncate text-xs font-semibold text-[#454841]">{transaction.title}</span>
-                      <span className="mt-1 block text-[10px] text-[#8b8d85]">{transaction.createdBy}</span>
+                      <span className="mt-1 block truncate text-[10px] text-[#8b8d85]">
+                        {transaction.category} · {transaction.createdBy}
+                      </span>
                     </span>
                     <span className="shrink-0 text-[11px] font-semibold tabular-nums">{formatMoney(transaction.amount)}</span>
                   </button>
@@ -2101,11 +1951,6 @@ function GroupWorkspace({
               <p className="mt-4 rounded-xl bg-[#faf9f6] px-3 py-4 text-xs leading-5 text-[#85877f]">
                 Belum ada pengajuan yang menunggu konfirmasi.
               </p>
-            )}
-            {isAdmin && pendingTransactions.length === 0 && (
-              <button className="mt-3 text-[10px] font-semibold text-[#0d6c44] hover:underline" onClick={onSimulateRequest} type="button">
-                Simulasikan pengajuan anggota
-              </button>
             )}
           </section>
 
@@ -2133,6 +1978,9 @@ function GroupAdminWorkspace({
   onCopyCode,
   onDeleteBankAccount,
   onOpenTransaction,
+  onRemoveQris,
+  onRemoveMember,
+  onResetInviteCode,
   onSaveGroupSettings,
   onSaveQris,
   pendingTransactions,
@@ -2141,29 +1989,45 @@ function GroupAdminWorkspace({
   expense: number;
   group: SharedGroup;
   income: number;
-  onAddBankAccount: (account: Omit<BankAccount, "id">) => string | null;
+  onAddBankAccount: (account: Omit<BankAccount, "id">) => Promise<string | null>;
   onBack: () => void;
   onCopyCode: () => void;
   onDeleteBankAccount: (id: string) => void;
   onOpenTransaction: (transaction: GroupTransaction) => void;
+  onRemoveQris: () => Promise<boolean>;
+  onRemoveMember: (userId: string, memberName: string) => void;
+  onResetInviteCode: () => void;
   onSaveGroupSettings: (event: FormEvent<HTMLFormElement>) => void;
-  onSaveQris: (qris: GroupQris) => void;
+  onSaveQris: (qris: GroupQris | null) => Promise<boolean>;
   pendingTransactions: GroupTransaction[];
 }) {
   const [qrisDraft, setQrisDraft] = useState<GroupQris | null>(null);
   const [qrisError, setQrisError] = useState("");
   const [accountError, setAccountError] = useState("");
+  const [billingFrequency, setBillingFrequency] = useState<BillingFrequency>(
+    group.billingSchedule?.frequency ?? "NONE",
+  );
+  const [billingWeekdays, setBillingWeekdays] = useState(
+    group.billingSchedule && "weekdays" in group.billingSchedule
+      ? group.billingSchedule.weekdays
+      : [],
+  );
+  const [billingDayOfMonth, setBillingDayOfMonth] = useState(
+    group.billingSchedule && "dayOfMonth" in group.billingSchedule
+      ? String(group.billingSchedule.dayOfMonth)
+      : "1",
+  );
   const balance = income - expense;
   const pendingTotal = pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
 
   function readQrisFile(file?: File) {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setQrisError("Pilih file gambar untuk QRIS.");
+    if (!transactionProofTypes.has(file.type)) {
+      setQrisError("Gunakan file JPG, PNG, atau WEBP untuk QRIS.");
       return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setQrisError("Ukuran gambar maksimal 3 MB.");
+    if (file.size > 5 * 1024 * 1024) {
+      setQrisError("Ukuran gambar maksimal 5 MB.");
       return;
     }
 
@@ -2180,11 +2044,11 @@ function GroupAdminWorkspace({
     reader.readAsDataURL(file);
   }
 
-  function addBankAccount(event: FormEvent<HTMLFormElement>) {
+  async function addBankAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
-    const error = onAddBankAccount({
+    const error = await onAddBankAccount({
       bankName: String(formData.get("bankName")),
       accountNumber: String(formData.get("accountNumber")),
       accountHolder: String(formData.get("accountHolder")),
@@ -2275,7 +2139,7 @@ function GroupAdminWorkspace({
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-semibold text-[#363934]">{transaction.title}</span>
                   <span className="mt-1 block truncate text-[11px] text-[#85877f]">
-                    {transaction.createdBy} · {formatDate(transaction.date)} · {transaction.method}
+                    {transaction.category} · {transaction.createdBy} · {formatDate(transaction.date)} · {transaction.method}
                   </span>
                   {transaction.note && (
                     <span className="mt-1 block truncate text-[10px] text-[#9a9c95]">{transaction.note}</span>
@@ -2305,17 +2169,14 @@ function GroupAdminWorkspace({
             <h3 className="text-base font-semibold tracking-[-0.03em]">QRIS pembayaran grup</h3>
             <p className="mt-1 text-xs leading-5 text-[#85877f]">Unggah gambar QRIS yang dapat digunakan anggota untuk pembayaran.</p>
           </div>
-          {group.qris ? (
-            <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-[#d9d6ce] bg-[#faf9f6] p-4">
-              <Image
-                alt={`QRIS pembayaran ${group.name}`}
-                className="size-48 rounded-lg object-contain"
-                height={192}
-                src={group.qris.imageDataUrl}
-                unoptimized
-                width={192}
-              />
-              <p className="mt-3 max-w-full truncate text-xs font-medium text-[#555850]">{group.qris.fileName}</p>
+          {qrisDraft ? (
+            <div className="mt-4">
+              <p className="mb-3 text-xs font-semibold text-[#0d6c44]">Pratinjau QRIS baru · belum disimpan</p>
+              <GroupQrisPreview groupName={group.name} qris={qrisDraft} />
+            </div>
+          ) : group.qris ? (
+            <div className="mt-4">
+              <GroupQrisPreview groupName={group.name} qris={group.qris} />
             </div>
           ) : (
             <div className="mt-4 flex min-h-32 flex-col items-center justify-center rounded-xl border border-dashed border-[#d9d6ce] bg-[#faf9f6] p-5 text-center">
@@ -2323,14 +2184,14 @@ function GroupAdminWorkspace({
                 <Icon className="size-5" name="wallet" />
               </span>
               <p className="mt-2 text-xs font-semibold text-[#555850]">QRIS belum ditambahkan</p>
-              <p className="mt-1 text-[10px] text-[#85877f]">Gunakan gambar berformat umum, maksimal 3 MB.</p>
+              <p className="mt-1 text-[10px] text-[#85877f]">Gunakan JPG, PNG, atau WEBP, maksimal 5 MB.</p>
             </div>
           )}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
             <label className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-[#c4c7c9] px-4 py-2.5 text-xs font-semibold transition hover:bg-[#f1edec]">
               Pilih gambar QRIS
               <input
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="sr-only"
                 onChange={(event) => readQrisFile(event.currentTarget.files?.[0])}
                 type="file"
@@ -2339,18 +2200,28 @@ function GroupAdminWorkspace({
             <button
               className="rounded-xl bg-[#191a18] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#0d6c44] disabled:cursor-not-allowed disabled:opacity-40"
               disabled={!qrisDraft}
-              onClick={() => {
+              onClick={async () => {
                 if (!qrisDraft) return;
-                onSaveQris(qrisDraft);
-                setQrisDraft(null);
+                if (await onSaveQris(qrisDraft)) setQrisDraft(null);
               }}
               type="button"
             >
               Simpan QRIS
             </button>
+            {group.qris && (
+              <button
+                className="rounded-xl border border-[#f1c8c0] px-4 py-2.5 text-xs font-semibold text-[#ad493a] transition hover:bg-[#fff0ed]"
+                onClick={async () => { await onRemoveQris(); }}
+                type="button"
+              >
+                Hapus QRIS
+              </button>
+            )}
           </div>
           {qrisDraft && (
-            <p className="mt-2 truncate text-[10px] text-[#0d6c44]">Siap disimpan: {qrisDraft.fileName}</p>
+            <p className="mt-2 text-[10px] leading-5 text-[#747779]">
+              QRIS anggota tetap memakai gambar lama sampai perubahan ini disimpan.
+            </p>
           )}
           {qrisError && <p className="mt-2 text-[10px] text-[#ba3b2e]">{qrisError}</p>}
         </section>
@@ -2394,7 +2265,16 @@ function GroupAdminWorkspace({
               </label>
               <label className="block">
                 <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Nomor rekening</span>
-                <input className="auth-input" inputMode="numeric" maxLength={40} name="accountNumber" placeholder="Nomor rekening" required />
+                <input
+                  className="auth-input"
+                  inputMode="numeric"
+                  maxLength={40}
+                  name="accountNumber"
+                  pattern="[0-9]{4,40}"
+                  placeholder="Contoh: 001234567890"
+                  required
+                  title="Masukkan 4–40 digit nomor rekening."
+                />
               </label>
             </div>
             <label className="block">
@@ -2411,36 +2291,190 @@ function GroupAdminWorkspace({
       </div>
 
       <section className="rounded-2xl border border-[#e7e4dd] bg-white p-5 sm:p-6">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold tracking-[-0.03em]">Anggota Kas Bersama</h3>
+            <p className="mt-1 text-xs text-[#85877f]">{group.members.length} anggota; anggota baru bergabung memakai kode undangan.</p>
+          </div>
+          <span className="rounded-full bg-[#f2f5ee] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.1em] text-[#0d6c44]">
+            {group.currentUserRole === "OWNER" ? "Pemilik" : "Admin"}
+          </span>
+        </div>
+        <div className="mt-4 divide-y divide-[#efede8]">
+          {group.members.map((member) => {
+            const canRemove = Boolean(
+              member.userId &&
+              !member.isCurrentUser &&
+              member.role !== "OWNER" &&
+              (group.currentUserRole === "OWNER" || member.role === "MEMBER"),
+            );
+            const roleLabel =
+              member.role === "OWNER"
+                ? "Pemilik grup"
+                : member.role === "ADMIN"
+                  ? "Admin grup"
+                  : member.role === "VIEWER"
+                    ? "Lihat saja"
+                    : "Anggota";
+
+            return (
+              <div className="flex items-center gap-3 py-3" key={member.userId ?? member.contact}>
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#f0f3ed] text-xs font-semibold text-[#45694c]">
+                  {member.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold text-[#3d403a]">
+                    {member.name}{member.isCurrentUser ? " · Anda" : ""}
+                  </span>
+                  <span className="mt-0.5 block truncate text-[10px] text-[#85877f]">{member.contact}</span>
+                  <span className="mt-0.5 block text-[9px] text-[#92948c]">
+                    {roleLabel}{member.joinedAt ? ` · Bergabung ${formatDate(member.joinedAt.slice(0, 10))}` : ""}
+                  </span>
+                </span>
+                {canRemove && member.userId && (
+                  <button
+                    aria-label={`Keluarkan ${member.name} dari grup`}
+                    className="shrink-0 rounded-full border border-[#f1c8c0] px-3 py-2 text-[10px] font-semibold text-[#ad493a] transition hover:bg-[#fff0ed]"
+                    onClick={() => onRemoveMember(member.userId!, member.name)}
+                    type="button"
+                  >
+                    Keluarkan
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-[#e7e4dd] bg-white p-5 sm:p-6">
         <div>
           <h3 className="text-base font-semibold tracking-[-0.03em]">Profil grup dan undangan</h3>
           <p className="mt-1 text-xs leading-5 text-[#85877f]">Perbarui informasi yang dilihat semua anggota.</p>
         </div>
-        <form className="mt-4 grid gap-4 lg:grid-cols-[1fr_1.5fr_auto]" onSubmit={onSaveGroupSettings}>
+        <form className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" onSubmit={onSaveGroupSettings}>
           <label className="block">
             <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Nama grup</span>
-            <input className="auth-input" defaultValue={group.name} maxLength={80} name="groupName" required />
+            <input className="auth-input" defaultValue={group.name} maxLength={60} name="groupName" required />
           </label>
           <label className="block">
             <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Deskripsi</span>
-            <input className="auth-input" defaultValue={group.description} maxLength={200} name="description" />
+            <input className="auth-input" defaultValue={group.description} maxLength={500} name="description" />
           </label>
+          <label className="block">
+            <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Target iuran bulanan / anggota (Rp)</span>
+            <input
+              className="auth-input"
+              defaultValue={formatRupiahInput(String(group.monthlyTarget ?? ""))}
+              inputMode="numeric"
+              name="monthlyTarget"
+              placeholder="Contoh: 300.000"
+              type="text"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Jadwal tagihan</span>
+            <select
+              className="auth-input"
+              name="billingFrequency"
+              onChange={(event) => setBillingFrequency(event.currentTarget.value as BillingFrequency)}
+              value={billingFrequency}
+            >
+              <option value="NONE">Tidak ada pengingat</option>
+              <option value="DAILY">Setiap hari</option>
+              <option value="WEEKLY">Mingguan</option>
+              <option value="MONTHLY">Bulanan</option>
+              <option value="CUSTOM_WEEKLY">Kustom · 2–3 kali seminggu</option>
+            </select>
+          </label>
+          {billingFrequency === "WEEKLY" && (
+            <label className="block">
+              <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Hari tagihan mingguan</span>
+              <select
+                className="auth-input"
+                name="billingWeekdays"
+                onChange={(event) => setBillingWeekdays([Number(event.currentTarget.value)])}
+                value={billingWeekdays[0] ?? 1}
+              >
+                {["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"].map((day, index) => (
+                  <option key={day} value={index + 1}>{day}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {billingFrequency === "CUSTOM_WEEKLY" && (
+            <fieldset className="sm:col-span-2">
+              <legend className="mb-2 text-[10px] font-semibold text-[#777a71]">Pilih 2–3 hari tagihan</legend>
+              <div className="flex flex-wrap gap-2">
+                {["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"].map((day, index) => {
+                  const weekday = index + 1;
+                  return (
+                    <label className="inline-flex items-center gap-1.5 rounded-full border border-[#e7e4dd] px-3 py-2 text-[10px] text-[#444749]" key={day}>
+                      <input
+                        checked={billingWeekdays.includes(weekday)}
+                        name="billingWeekdays"
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked;
+                          setBillingWeekdays((current) =>
+                            checked
+                              ? [...current, weekday].sort((a, b) => a - b)
+                              : current.filter((value) => value !== weekday),
+                          );
+                        }}
+                        type="checkbox"
+                        value={weekday}
+                      />
+                      {day}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
+          {billingFrequency === "MONTHLY" && (
+            <label className="block">
+              <span className="mb-1.5 block text-[10px] font-semibold text-[#777a71]">Tanggal tagihan bulanan</span>
+              <input
+                className="auth-input"
+                max="31"
+                min="1"
+                name="billingDayOfMonth"
+                onChange={(event) => setBillingDayOfMonth(event.currentTarget.value)}
+                type="number"
+                value={billingDayOfMonth}
+              />
+            </label>
+          )}
           <button className="self-end rounded-xl bg-[#191a18] px-5 py-3 text-xs font-semibold text-white transition hover:bg-[#0d6c44]" type="submit">
             Simpan profil
           </button>
         </form>
+        <p className="mt-3 text-[10px] leading-5 text-[#85877f]">
+          Email pengingat dikirim pada hari tagihan hanya kepada anggota yang setoran disetujuinya bulan ini belum mencapai target. Target tetap dihitung per bulan; tanggal 29–31 menyesuaikan hari terakhir bulan.
+        </p>
         <div className="mt-4 flex flex-col gap-2 rounded-xl border border-[#dfe8df] bg-[#f1f6ef] p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#54765a]">Kode undangan aktif</p>
             <p className="mt-1 font-mono text-sm font-semibold tracking-[0.08em] text-[#214d31]">{group.joinCode}</p>
             {copyNotice && <p aria-live="polite" className="mt-1 text-[10px] text-[#0d6c44]">{copyNotice}</p>}
           </div>
-          <button className="self-start rounded-full border border-[#cbdacb] bg-white px-4 py-2 text-[10px] font-semibold text-[#225c3c] transition hover:border-[#0d6c44] sm:self-auto" onClick={onCopyCode} type="button">
-            Salin kode
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="rounded-full border border-[#cbdacb] bg-white px-4 py-2 text-[10px] font-semibold text-[#225c3c] transition hover:border-[#0d6c44]"
+              onClick={onCopyCode}
+              type="button"
+            >
+              Salin kode
+            </button>
+            <button
+              className="rounded-full border border-[#f1c8c0] bg-white px-4 py-2 text-[10px] font-semibold text-[#ad493a] transition hover:bg-[#fff0ed]"
+              onClick={onResetInviteCode}
+              type="button"
+            >
+              Reset kode
+            </button>
+          </div>
         </div>
-        <p className="mt-3 text-[10px] leading-4 text-[#85877f]">
-          Perubahan disimpan di sesi browser prototipe ini dan belum tersinkron ke server.
-        </p>
       </section>
     </section>
   );
@@ -2521,8 +2555,11 @@ function GroupEntryWorkspace({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const [type, setType] = useState<FlowType>("income");
+  const [amount, setAmount] = useState("");
   const [proof, setProof] = useState<GroupTransaction["proof"] | null>(null);
   const [proofError, setProofError] = useState("");
+  const { categories: availableCategories, error: categoryStorageError } =
+    useTransactionCategories(type);
 
   function handleProofChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
@@ -2622,11 +2659,13 @@ function GroupEntryWorkspace({
                   <input
                     autoFocus
                     className="auth-input font-semibold tabular-nums"
-                    min="1"
+                    inputMode="numeric"
                     name="amount"
-                    placeholder="Masukkan nominal"
+                    onChange={(event) => setAmount(formatRupiahInput(event.currentTarget.value))}
+                    placeholder="Contoh: 125.000"
                     required
-                    type="number"
+                    type="text"
+                    value={amount}
                   />
                 </label>
                 <label className="block">
@@ -2653,6 +2692,26 @@ function GroupEntryWorkspace({
                   </select>
                 </label>
               </div>
+
+              <label className="block">
+                <span className="mb-1.5 block text-[10px] font-semibold text-[#747779]">Kategori</span>
+                <select
+                  className="auth-input"
+                  defaultValue={availableCategories[0]}
+                  key={type}
+                  name="category"
+                  required
+                >
+                  {availableCategories.map((category) => (
+                    <option key={category} value={category}>{category}</option>
+                  ))}
+                </select>
+              </label>
+              {categoryStorageError && (
+                <p className="text-[10px] leading-4 text-[#ba3b2e]" role="alert">
+                  {categoryStorageError}
+                </p>
+              )}
 
               <label className="block">
                 <span className="mb-1.5 block text-[10px] font-semibold text-[#747779]">
@@ -2739,19 +2798,8 @@ function GroupEntryWorkspace({
               </div>
 
               {group.qris ? (
-                <div className="mt-4 rounded-xl border border-[#e5e2e1] bg-[#f6f3f2] p-4">
-                  <p className="text-[10px] font-semibold text-[#444749]">QRIS Kas Bersama</p>
-                  <div className="mt-3 flex justify-center">
-                    <Image
-                      alt={`QRIS pembayaran ${group.name}`}
-                      className="size-48 rounded-lg bg-white object-contain p-2"
-                      height={192}
-                      src={group.qris.imageDataUrl}
-                      unoptimized
-                      width={192}
-                    />
-                  </div>
-                  <p className="mt-2 text-center text-[9px] text-[#747779]">{group.qris.fileName}</p>
+                <div className="mt-4">
+                  <GroupQrisPreview groupName={group.name} qris={group.qris} />
                 </div>
               ) : (
                 <p className="mt-4 rounded-xl border border-dashed border-[#c4c7c9] bg-[#f6f3f2] px-4 py-5 text-center text-[10px] leading-4 text-[#747779]">
@@ -2910,6 +2958,7 @@ function TransactionDetails({
               </div>
               <dl className="mt-4 space-y-3">
                 <DetailItem label="Metode pembayaran" value={transaction.method} />
+                <DetailItem label="Kategori" value={transaction.category} />
                 <DetailItem label="Tanggal transaksi" value={formatDate(transaction.date)} />
                 {pending ? (
                   <div className="flex items-start justify-between gap-3 border-t border-[#e5e2e1] pt-3">
@@ -3064,6 +3113,141 @@ function TransactionDetails({
         </div>
       )}
     </div>
+  );
+}
+
+function GroupQrisPreview({
+  groupName,
+  qris,
+}: {
+  groupName: string;
+  qris: GroupQris;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setExpanded(false);
+    }
+
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [expanded]);
+
+  return (
+    <>
+      <article className="w-full max-w-sm overflow-hidden rounded-2xl border border-[#e7e4dd] bg-white shadow-sm">
+        <div className="border-b border-[#e7e4dd] bg-gradient-to-r from-[#f1f7f2] to-[#faf9f6] p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#0d6c44]">
+                Pembayaran digital
+              </p>
+              <h4 className="mt-1 truncate text-sm font-semibold tracking-[-0.02em] text-[#1c1b1b]">
+                Kas bersama · {groupName}
+              </h4>
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#d7e7d9] bg-white px-2.5 py-1.5 text-[9px] font-semibold text-[#315d3b]">
+              <Icon className="size-3.5" name="wallet" />
+              QRIS
+            </span>
+          </div>
+          <p className="mt-2 text-[10px] leading-4 text-[#747779]">
+            Pindai dengan mobile banking atau dompet digital yang mendukung QRIS.
+          </p>
+        </div>
+
+        <div className="flex flex-col items-center bg-[#faf9f6] px-4 py-5">
+          <div className="rounded-2xl border border-[#e7e4dd] bg-white p-2.5 shadow-sm">
+            <button
+              aria-label={`Perbesar QRIS pembayaran ${groupName}`}
+              className="cursor-zoom-in rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
+              onClick={() => setExpanded(true)}
+              type="button"
+            >
+              <Image
+                alt={`QRIS pembayaran ${groupName}`}
+                className="size-52 rounded-xl object-contain sm:size-56"
+                height={224}
+                src={qris.imageDataUrl}
+                unoptimized
+                width={224}
+              />
+            </button>
+          </div>
+          <p className="mt-2 text-[9px] text-[#747779]">Pilih gambar untuk melihat lebih besar</p>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-[#efede8] px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-[9px] font-medium text-[#85877f]">Berkas QRIS</p>
+            <p className="truncate text-[10px] font-medium text-[#444749]" title={qris.fileName}>
+              {qris.fileName}
+            </p>
+          </div>
+          <a
+            aria-label={`Unduh QRIS pembayaran ${groupName}`}
+            className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#191a18] px-3.5 py-2.5 text-[10px] font-semibold text-white transition hover:bg-[#0d6c44] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d6c44]"
+            download={qris.fileName}
+            href={qris.imageDataUrl}
+          >
+            <Icon className="size-4" name="download" />
+            Unduh QRIS
+          </a>
+        </div>
+      </article>
+      {expanded && (
+        <div
+          aria-label="Pratinjau QRIS pembayaran"
+          aria-modal="true"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#161713]/85 p-4 sm:p-8"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setExpanded(false);
+          }}
+          role="dialog"
+        >
+          <div className="flex max-h-full w-full max-w-3xl flex-col rounded-2xl bg-white p-3 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-[#1c1b1b]">QRIS pembayaran {groupName}</p>
+                <p className="truncate text-[10px] text-[#747779]">{qris.fileName}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  aria-label={`Unduh QRIS pembayaran ${groupName}`}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#191a18] px-3 py-2.5 text-[10px] font-semibold text-white transition hover:bg-[#0d6c44]"
+                  download={qris.fileName}
+                  href={qris.imageDataUrl}
+                >
+                  <Icon className="size-4" name="download" />
+                  <span className="hidden sm:inline">Unduh QRIS</span>
+                </a>
+                <button
+                  aria-label="Tutup pratinjau QRIS"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#c4c7c9] text-[#747779] transition hover:bg-[#f1edec]"
+                  onClick={() => setExpanded(false)}
+                  type="button"
+                >
+                  <Icon className="size-4" name="close" />
+                </button>
+              </div>
+            </div>
+            <div className="flex min-h-0 items-center justify-center overflow-hidden rounded-xl border border-[#e7e4dd] bg-[#f6f7f3] p-2 sm:p-4">
+              <Image
+                alt={`QRIS pembayaran ${groupName} ukuran penuh`}
+                className="max-h-[75vh] w-full rounded-lg object-contain"
+                height={1200}
+                src={qris.imageDataUrl}
+                unoptimized
+                width={1200}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

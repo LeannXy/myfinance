@@ -8,6 +8,7 @@ export type IconName =
   | "chart"
   | "check"
   | "close"
+  | "download"
   | "grid"
   | "layers"
   | "menu"
@@ -37,6 +38,12 @@ const paths: Record<IconName, ReactNode> = {
   ),
   check: <path d="m5 12 4 4L19 6" />,
   close: <path d="m18 6-12 12M6 6l12 12" />,
+  download: (
+    <>
+      <path d="M12 3v12m0 0 4-4m-4 4-4-4" />
+      <path d="M5 17v3h14v-3" />
+    </>
+  ),
   grid: (
     <>
       <rect x="3" y="3" width="8" height="8" rx="1.5" />
